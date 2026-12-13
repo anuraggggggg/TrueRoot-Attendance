@@ -1,0 +1,238 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 350" width="936" height="350" role="img" aria-labelledby="trueroot-title trueroot-desc">
+  <title id="trueroot-title">TrueRoot Realty Animated Logo</title>
+  <desc id="trueroot-desc">Animated brand logo for TrueRoot Realty — Property Wahi Jo Hai Sahi, featuring an orange-to-yellow gradient TRUE, royal blue ROOT, self-drawing house roofline, 4-pane window, REALTY submark, and tagline.</desc>
+
+  <defs>
+    <!-- Brand Orange-to-Yellow Gradient (#FF5E00 -> #FFCC00) -->
+    <linearGradient id="trueGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF5E00" />
+      <stop offset="55%" stop-color="#FF9500" />
+      <stop offset="100%" stop-color="#FFCC00" />
+    </linearGradient>
+
+    <!-- Tagline Orange-to-Yellow Gradient -->
+    <linearGradient id="taglineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#FF5E00" />
+      <stop offset="100%" stop-color="#FFCC00" />
+    </linearGradient>
+
+    <!-- Soft glow filter for the roof highlight -->
+    <filter id="softGlow" x="-15%" y="-15%" width="130%" height="130%">
+      <feGaussianBlur stdDeviation="2.5" result="blur" />
+      <feMerge>
+        <feMergeNode in="blur" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <style>
+    .word-true {
+      opacity: 0;
+      transform: translateX(-46px);
+      animation: slideInLeft 0.68s cubic-bezier(0.22, 1, 0.36, 1) 0.08s forwards;
+    }
+
+    .word-root {
+      opacity: 0;
+      transform: translateX(46px);
+      animation: slideInRight 0.68s cubic-bezier(0.22, 1, 0.36, 1) 0.14s forwards;
+    }
+
+    .roof-yellow {
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      animation: drawRoof 0.72s cubic-bezier(0.65, 0, 0.35, 1) 0.56s forwards;
+    }
+
+    .roof-blue {
+      stroke-dasharray: 100;
+      stroke-dashoffset: 100;
+      animation: drawRoof 0.55s cubic-bezier(0.65, 0, 0.35, 1) 0.76s forwards;
+    }
+
+    .window-pane {
+      opacity: 0;
+      transform-box: fill-box;
+      transform-origin: center;
+      transform: scale(0.15);
+    }
+
+    .pane-1 { animation: popWindow 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) 1.12s forwards; }
+    .pane-2 { animation: popWindow 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) 1.18s forwards; }
+    .pane-3 { animation: popWindow 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) 1.24s forwards; }
+    .pane-4 { animation: popWindow 0.38s cubic-bezier(0.34, 1.56, 0.64, 1) 1.30s forwards; }
+
+    .word-realty {
+      opacity: 0;
+      transform: translateY(18px);
+      animation: fadeUp 0.62s cubic-bezier(0.22, 1, 0.36, 1) 1.44s forwards;
+    }
+
+    .tagline {
+      opacity: 0;
+      transform: translateY(16px);
+      animation: fadeUp 0.65s cubic-bezier(0.22, 1, 0.36, 1) 1.68s forwards;
+    }
+
+    @keyframes slideInLeft {
+      0% {
+        opacity: 0;
+        transform: translateX(-46px);
+      }
+      100% {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    @keyframes slideInRight {
+      0% {
+        opacity: 0;
+        transform: translateX(46px);
+      }
+      100% {
+        opacity: 1;
+        transform: translateX(0);
+      }
+    }
+
+    @keyframes drawRoof {
+      0% {
+        stroke-dashoffset: 100;
+      }
+      100% {
+        stroke-dashoffset: 0;
+      }
+    }
+
+    @keyframes popWindow {
+      0% {
+        opacity: 0;
+        transform: scale(0.15);
+      }
+      70% {
+        opacity: 1;
+        transform: scale(1.12);
+      }
+      100% {
+        opacity: 1;
+        transform: scale(1);
+      }
+    }
+
+    @keyframes fadeUp {
+      0% {
+        opacity: 0;
+        transform: translateY(18px);
+      }
+      100% {
+        opacity: 1;
+        transform: translateY(0);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .word-true,
+      .word-root,
+      .window-pane,
+      .word-realty,
+      .tagline {
+        opacity: 1;
+        transform: none;
+        animation: none;
+      }
+      .roof-yellow,
+      .roof-blue {
+        stroke-dashoffset: 0;
+        animation: none;
+      }
+    }
+  </style>
+
+  <!-- Dark Navy-Slate Background (remove this rect if embedding over an existing background) -->
+  <rect width="936" height="350" fill="#0F1724" />
+
+  <!-- TRUE (Orange-to-Yellow Gradient) -->
+  <g class="word-true" fill="url(#trueGrad)">
+    <!-- T -->
+    <path d="M60 66 H146 V90 H115 V186 H91 V90 H60 Z" />
+    <!-- R -->
+    <path fill-rule="evenodd" d="M160 66 H214 A34 35 0 0 1 214 136 H184 V186 H160 Z M184 88 V114 H212 A13 13 0 0 0 212 88 Z M196 134 H222 L250 186 H223 Z" />
+    <!-- U -->
+    <path d="M264 66 H288 V142 A20 20 0 0 0 328 142 V66 H352 V142 A44 44 0 0 1 264 142 Z" />
+    <!-- E (bottom bar angled cleanly to frame the house roofline) -->
+    <path d="M368 66 H444 V88 H392 V115 H434 V137 H392 V164 H410 L394 186 H368 Z" />
+  </g>
+
+  <!-- ROOT (Royal Blue #1E6BF1) -->
+  <g class="word-root" fill="#1E6BF1">
+    <!-- R (stem cleanly tailored above roof peak; leg aligns parallel to roofline) -->
+    <path fill-rule="evenodd" d="M468 66 H522 A34 33 0 0 1 522 132 H492 V136 L468 118 Z M492 86 V112 H520 A13 13 0 0 0 520 86 Z M490 124 H518 L576 196 H549 Z" />
+    <!-- O -->
+    <path fill-rule="evenodd" d="M618 66 A50 60 0 1 0 618 186 A50 60 0 1 0 618 66 Z M618 90 A26 36 0 1 1 618 162 A26 36 0 1 1 618 90 Z" />
+    <!-- O -->
+    <path fill-rule="evenodd" d="M732 66 A50 60 0 1 0 732 186 A50 60 0 1 0 732 66 Z M732 90 A26 36 0 1 1 732 162 A26 36 0 1 1 732 90 Z" />
+    <!-- T -->
+    <path d="M792 66 H878 V90 H847 V186 H823 V90 H792 Z" />
+  </g>
+
+  <!-- House Roofline (Self-drawing via stroke-dashoffset) -->
+  <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#softGlow)">
+    <!-- Yellow Chevron Roofline -->
+    <path
+      class="roof-yellow"
+      pathLength="100"
+      d="M412 168 L456 126 L516 184"
+      stroke="#FFCC00"
+      stroke-width="8.5"
+    />
+    <!-- Royal Blue Extending Eave Accent -->
+    <path
+      class="roof-blue"
+      pathLength="100"
+      d="M482 132 L542 194"
+      stroke="#1E6BF1"
+      stroke-width="6.5"
+    />
+  </g>
+
+  <!-- 4-Pane Window (Pops in under the roof peak) -->
+  <g>
+    <rect class="window-pane pane-1" x="444" y="150" width="10" height="10" rx="1.5" fill="#FFCC00" />
+    <rect class="window-pane pane-2" x="458" y="150" width="10" height="10" rx="1.5" fill="#1E6BF1" />
+    <rect class="window-pane pane-3" x="444" y="164" width="10" height="10" rx="1.5" fill="#FFCC00" />
+    <rect class="window-pane pane-4" x="458" y="164" width="10" height="10" rx="1.5" fill="#1E6BF1" />
+  </g>
+
+  <!-- REALTY (Royal Blue #1E6BF1, wide-tracked with chevron A) -->
+  <g class="word-realty" fill="#1E6BF1">
+    <!-- R -->
+    <path fill-rule="evenodd" d="M60 206 H85 A11.5 11.5 0 0 1 85 229 H68 V246 H60 Z M68 213 V222 H83 A4.5 4.5 0 0 0 83 213 Z M78 228 H87 L101 246 H91 Z" />
+    <!-- E -->
+    <path d="M128 206 H164 V213 H136 V222 H158 V229 H136 V239 H164 V246 H128 Z" />
+    <!-- A (Crossbar-less chevron) -->
+    <path d="M212 206 L234 246 H225 L212 221 L199 246 H190 Z" />
+    <!-- L -->
+    <path d="M262 206 H270 V239 H294 V246 H262 Z" />
+    <!-- T -->
+    <path d="M320 206 H358 V213 H343 V246 H335 V213 H320 Z" />
+    <!-- Y -->
+    <path d="M384 206 H393 L404 224 L415 206 H424 L408 231 V246 H400 V231 Z" />
+  </g>
+
+  <!-- Tagline: PROPERTY WAHI JO HAI SAHI -->
+  <text
+    class="tagline"
+    x="468"
+    y="296"
+    text-anchor="middle"
+    font-family="'Montserrat', 'Poppins', 'Segoe UI', system-ui, -apple-system, sans-serif"
+    font-size="22"
+    font-weight="700"
+    letter-spacing="5.5"
+  >
+    <tspan fill="url(#taglineGrad)">PROPERTY WAHI </tspan>
+    <tspan fill="#1E6BF1">JO HAI SAHI</tspan>
+  </text>
+</svg>
