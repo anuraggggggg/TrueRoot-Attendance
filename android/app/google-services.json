@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "703088673886",
+    "project_id": "realestatecrm-da93a",
+    "storage_bucket": "realestatecrm-da93a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:703088673886:android:f796793f4baea26afc60cf",
+        "android_client_info": {
+          "package_name": "com.truerootrealty.attendance"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAXcuVyBWLAK1lDIxvZIBILEH30jHqCiEw"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

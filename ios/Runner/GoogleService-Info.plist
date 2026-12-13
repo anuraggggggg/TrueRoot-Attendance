@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>API_KEY</key>
+	<string>AIzaSyDZ8N9chF30YCpt_vEsRtFORSy7CLHSjyE</string>
+	<key>GCM_SENDER_ID</key>
+	<string>703088673886</string>
+	<key>PLIST_VERSION</key>
+	<string>1</string>
+	<key>BUNDLE_ID</key>
+	<string>com.truerootrealty.attendance</string>
+	<key>PROJECT_ID</key>
+	<string>realestatecrm-da93a</string>
+	<key>STORAGE_BUCKET</key>
+	<string>realestatecrm-da93a.firebasestorage.app</string>
+	<key>IS_ADS_ENABLED</key>
+	<false></false>
+	<key>IS_ANALYTICS_ENABLED</key>
+	<false></false>
+	<key>IS_APPINVITE_ENABLED</key>
+	<true></true>
+	<key>IS_GCM_ENABLED</key>
+	<true></true>
+	<key>IS_SIGNIN_ENABLED</key>
+	<true></true>
+	<key>GOOGLE_APP_ID</key>
+	<string>1:703088673886:ios:4574d340d9842959fc60cf</string>
+</dict>
+</plist>
