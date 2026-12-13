@@ -1,0 +1,79 @@
+import 'package:flutter/material.dart';
+import 'package:trueroot_attendance/screen/attendance_home_shell.dart';
+import 'package:trueroot_attendance/screen/forgot_password_screen.dart';
+import 'package:trueroot_attendance/screen/leaves_holidays_payslips_screen.dart';
+import 'package:trueroot_attendance/screen/login_screen.dart';
+import 'package:trueroot_attendance/screen/logout_confirmation_screen.dart';
+import 'package:trueroot_attendance/screen/notifications_screen.dart';
+import 'package:trueroot_attendance/screen/otp_verification_screen.dart';
+import 'package:trueroot_attendance/screen/permissions_onboarding_screen.dart';
+import 'package:trueroot_attendance/screen/personal_settings_screen.dart';
+
+class AppRouter {
+  static const String login = '/login';
+  static const String forgotPassword = '/forgot-password';
+  static const String otpVerification = '/otp-verification';
+  static const String permissionsSetup = '/permissions-setup';
+  static const String dashboard = '/dashboard';
+  static const String leaves = '/my-leave';
+  static const String holidays = '/holidays';
+  static const String payslips = '/my-payslips';
+  static const String profile = '/profile';
+  static const String personalSettings = '/personal-settings';
+  static const String notifications = '/notifications';
+  static const String logoutConfirmation = '/logout-confirmation';
+
+  static Route<dynamic> generateRoute(RouteSettings settings) {
+    switch (settings.name) {
+      case login:
+        return MaterialPageRoute(builder: (_) => const LoginScreen());
+      case forgotPassword:
+        return MaterialPageRoute(builder: (_) => const ForgotPasswordScreen());
+      case otpVerification:
+        return MaterialPageRoute(builder: (_) => const OtpVerificationScreen());
+      case permissionsSetup:
+        return MaterialPageRoute(
+          builder: (_) => const PermissionsOnboardingScreen(),
+        );
+      case dashboard:
+        return MaterialPageRoute(builder: (_) => const AttendanceHomeShell());
+      case leaves:
+        return MaterialPageRoute(
+          builder: (_) => const LeavesHolidaysPayslipsScreen(
+            initialTab: 0,
+            showBackButton: true,
+          ),
+        );
+      case holidays:
+        return MaterialPageRoute(
+          builder: (_) => const LeavesHolidaysPayslipsScreen(
+            initialTab: 1,
+            showBackButton: true,
+          ),
+        );
+      case payslips:
+        return MaterialPageRoute(
+          builder: (_) => const LeavesHolidaysPayslipsScreen(
+            initialTab: 2,
+            showBackButton: true,
+          ),
+        );
+      case profile:
+        return MaterialPageRoute(
+          builder: (_) => const AttendanceHomeShell(initialIndex: 3),
+        );
+      case personalSettings:
+        return MaterialPageRoute(
+          builder: (_) => const PersonalSettingsScreen(),
+        );
+      case notifications:
+        return MaterialPageRoute(builder: (_) => const NotificationsScreen());
+      case logoutConfirmation:
+        return MaterialPageRoute(
+          builder: (_) => const LogoutConfirmationScreen(),
+        );
+      default:
+        return MaterialPageRoute(builder: (_) => const AttendanceHomeShell());
+    }
+  }
+}
