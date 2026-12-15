@@ -58,6 +58,7 @@ class AppColors {
   // Brand Splash Tokens
   static const Color splashBackground = Color(0xFF0F1724);
   static const Color splashOrange = Color(0xFFFF5E00);
+  static const Color splashOrangeMid = Color(0xFFFF9500);
   static const Color splashYellow = Color(0xFFFFCC00);
   static const Color splashBlue = Color(0xFF1E6BF1);
 }

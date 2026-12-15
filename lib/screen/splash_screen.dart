@@ -175,7 +175,7 @@ class _TrueRootLogoPainter extends CustomPainter {
         const Offset(444, 126),
         [
           AppColors.splashOrange.withValues(alpha: t),
-          const Color(0xFFFF9500).withValues(alpha: t),
+          AppColors.splashOrangeMid.withValues(alpha: t),
           AppColors.splashYellow.withValues(alpha: t),
         ],
         const [0.0, 0.55, 1.0],
