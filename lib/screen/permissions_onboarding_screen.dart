@@ -50,8 +50,8 @@ class _PermissionsOnboardingScreenState
 
   Future<void> _grantPermissions() async {
     setState(() => _requesting = true);
-    final summary =
-        await PermissionOnboardingService.instance.requestAllRequired();
+    final summary = await PermissionOnboardingService.instance
+        .requestAllRequired();
     if (!mounted) return;
     setState(() {
       _summary = summary;
@@ -120,24 +120,21 @@ class _PermissionsOnboardingScreenState
                     _PermissionTile(
                       icon: Icons.camera_alt_outlined,
                       title: 'Camera',
-                      reason:
-                          'Required to capture a live verification selfie when punching in and punching out.',
+                      reason: 'Required to capture a live verification selfie when punching in and punching out.',
                       status: summary?.camera,
                     ),
                     SizedBox(height: 12.h),
                     _PermissionTile(
                       icon: Icons.my_location_outlined,
                       title: 'Location (While Using App)',
-                      reason:
-                          'Records your foreground GPS coordinates and address only at the moment you punch in or out. Background location is never requested.',
+                      reason: 'Records your foreground GPS coordinates and address only at the moment you punch in or out. Background location is never requested.',
                       status: summary?.location,
                     ),
                     SizedBox(height: 12.h),
                     _PermissionTile(
                       icon: Icons.notifications_active_outlined,
                       title: 'Notifications',
-                      reason:
-                          'Delivers shift reminders, leave approval updates, holiday notices, and payslip alerts.',
+                      reason: 'Delivers shift reminders, leave approval updates, holiday notices, and payslip alerts.',
                       status: summary?.notification,
                     ),
                     if (anyPermanentlyDenied) ...[
@@ -147,9 +144,7 @@ class _PermissionsOnboardingScreenState
                         decoration: BoxDecoration(
                           color: AppColors.orangeSoft,
                           borderRadius: BorderRadius.circular(12.r),
-                          border: Border.all(
-                            color: AppColors.orangeBorder,
-                          ),
+                          border: Border.all(color: AppColors.orangeBorder),
                         ),
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
