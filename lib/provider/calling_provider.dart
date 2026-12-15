@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
+import 'package:trueroot_attendance/data/api/calling_retry_policy.dart';
 import 'package:trueroot_attendance/data/local/calling_local_store.dart';
 import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
 import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
@@ -23,6 +24,17 @@ enum CallingOnboardingStage {
   ownershipConflict,
   syncingAndReleasing,
   error,
+}
+
+enum CallingTargetEntity {
+  config,
+  device,
+  call,
+  session,
+  queueEntry,
+  history,
+  performance,
+  lead,
 }
 
 class CallingLogoutHandoffResult {
@@ -114,6 +126,10 @@ class CallingProvider extends ChangeNotifier {
   bool _isLoadingPerformance = false;
   String? _performanceErrorMessage;
 
+  List<String> _lastValidationErrors = const [];
+  int? _lastErrorStatusCode;
+  bool _isHaltedByForbidden = false;
+
   CallingOnboardingStage get stage => _stage;
   bool get noticeAcknowledged => _noticeAcknowledged;
   String? get installationId => _installationId;
@@ -167,6 +183,16 @@ class CallingProvider extends ChangeNotifier {
   CallingPerformanceMetrics? get performanceMetrics => _performanceMetrics;
   bool get isLoadingPerformance => _isLoadingPerformance;
   String? get performanceErrorMessage => _performanceErrorMessage;
+
+  List<String> get lastValidationErrors =>
+      List.unmodifiable(_lastValidationErrors);
+  int? get lastErrorStatusCode => _lastErrorStatusCode;
+  bool get isHaltedByForbidden => _isHaltedByForbidden;
+  CallingSyncRetryState get currentSyncRetryState {
+    final partition = currentPartition;
+    if (partition == null) return const CallingSyncRetryState();
+    return _syncService.retryStateFor(partition);
+  }
 
   bool get isAndroid => _isAndroidPlatform();
   bool get needsMandatoryNotice => !_noticeAcknowledged;
@@ -289,19 +315,31 @@ class CallingProvider extends ChangeNotifier {
     if (employeeId == null || employeeId.isEmpty) return;
 
     try {
-      final fetched = await _repository.fetchConfig();
+      final fetched = await _repository.fetchConfig(retryOnTransient: false);
       _masterConfig = fetched;
+      _isHaltedByForbidden = false;
       await _localStore.saveCallingConfig(employeeId, fetched);
       if (canSyncCalls && isRegisteredForCurrentEmployee) {
         unawaited(startNativeCallCapture());
       } else if (!canSyncCalls) {
         await stopNativeCallCapture();
       }
+    } on ApiException catch (error) {
+      if (error.isForbidden) {
+        await handleApiError(
+          error,
+          targetEntity: CallingTargetEntity.config,
+          fromConfigEndpoint: true,
+        );
+        return;
+      }
     } catch (_) {}
 
     if (_masterConfig.postCallUpdateMandatory) {
       try {
-        final pendingResponse = await _repository.fetchPendingCalls();
+        final pendingResponse = await _repository.fetchPendingCalls(
+          retryOnTransient: false,
+        );
         if (pendingResponse.statuses.isNotEmpty &&
             _masterConfig.statuses.isEmpty) {
           _masterConfig = CallingMasterConfig(
@@ -314,6 +352,14 @@ class CallingProvider extends ChangeNotifier {
           await _localStore.saveCallingConfig(employeeId, _masterConfig);
         }
         _mergePendingItems(pendingResponse.items, replaceAll: true);
+      } on ApiException catch (error) {
+        if (error.isForbidden) {
+          await handleApiError(
+            error,
+            targetEntity: CallingTargetEntity.call,
+          );
+          return;
+        }
       } catch (_) {}
     }
 
@@ -429,8 +475,12 @@ class CallingProvider extends ChangeNotifier {
       _errorMessage = _ownershipConflict!.message;
       return null;
     } on ApiException catch (error) {
-      _errorMessage = error.message;
-      _stage = CallingOnboardingStage.error;
+      await handleApiError(error, targetEntity: CallingTargetEntity.device);
+      if (error.isConflict) {
+        _stage = CallingOnboardingStage.ownershipConflict;
+      } else {
+        _stage = CallingOnboardingStage.error;
+      }
       return null;
     } catch (error) {
       _errorMessage = 'Failed to register calling device: $error';
@@ -464,7 +514,11 @@ class CallingProvider extends ChangeNotifier {
       _isBusy = false;
       return await registerDevice();
     } on ApiException catch (error) {
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.device,
+        deviceId: targetDeviceId,
+      );
       _stage = CallingOnboardingStage.ownershipConflict;
       _isBusy = false;
       notifyListeners();
@@ -520,7 +574,7 @@ class CallingProvider extends ChangeNotifier {
       _autoDialerStatuses = statuses;
       return statuses;
     } on ApiException catch (error) {
-      _errorMessage = error.message;
+      await handleApiError(error, targetEntity: CallingTargetEntity.session);
       rethrow;
     } finally {
       _isBusy = false;
@@ -545,7 +599,11 @@ class CallingProvider extends ChangeNotifier {
       _eligibleLeadsPage = result;
       return result;
     } on ApiException catch (error) {
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.queueEntry,
+        statusId: statusId,
+      );
       rethrow;
     } finally {
       _isBusy = false;
@@ -578,10 +636,11 @@ class CallingProvider extends ChangeNotifier {
       await _localStore.saveAutoDialerSession(session);
       return session;
     } on ApiException catch (error) {
-      if (error.type == ApiExceptionType.timeout) {
-        _autoDialerNeedsProgressReconciliation = true;
-      }
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.session,
+        statusId: statusId,
+      );
       rethrow;
     } finally {
       _isBusy = false;
@@ -632,14 +691,17 @@ class CallingProvider extends ChangeNotifier {
 
       return response;
     } on ApiException catch (error) {
-      if (error.type == ApiExceptionType.timeout) {
-        _autoDialerNeedsProgressReconciliation = true;
-      } else if (_isIneligibilityError(error)) {
+      if (_isIneligibilityError(error)) {
         _activeDialerOffer = null;
         await _localStore.clearAutoDialerOffer(employeeId);
         await refreshAutoDialerQueue();
       }
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.session,
+        sessionId: session.sessionId,
+        statusId: session.statusId,
+      );
       rethrow;
     } finally {
       _isBusy = false;
@@ -868,7 +930,7 @@ class CallingProvider extends ChangeNotifier {
       _remoteHistoryHasMore = response.hasMore;
       return response;
     } on ApiException catch (error) {
-      _historyErrorMessage = error.message;
+      await handleApiError(error, targetEntity: CallingTargetEntity.history);
       return null;
     } catch (error) {
       _historyErrorMessage = 'Failed to load call history: $error';
@@ -905,7 +967,7 @@ class CallingProvider extends ChangeNotifier {
       _performanceMetrics = metrics;
       return metrics;
     } on ApiException catch (error) {
-      _performanceErrorMessage = error.message;
+      await handleApiError(error, targetEntity: CallingTargetEntity.performance);
       return null;
     } catch (error) {
       _performanceErrorMessage = 'Failed to load calling performance: $error';
@@ -951,8 +1013,11 @@ class CallingProvider extends ChangeNotifier {
       notifyListeners();
       return true;
     } on ApiException catch (error) {
-      _historyErrorMessage = error.message;
-      notifyListeners();
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.call,
+        callId: callId,
+      );
       return false;
     }
   }
@@ -997,8 +1062,11 @@ class CallingProvider extends ChangeNotifier {
       notifyListeners();
       return created;
     } on ApiException catch (error) {
-      _historyErrorMessage = error.message;
-      notifyListeners();
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.lead,
+        callId: callId,
+      );
       return null;
     }
   }
@@ -1040,8 +1108,12 @@ class CallingProvider extends ChangeNotifier {
 
   /// Queries native Android call logs since the device `registeredAt` cutoff,
   /// persists new/changed records locally with `(externalId, revision)`, and
-  /// runs batch sync via `POST /mobile/calling/devices/{id}/calls`.
-  Future<CallingSyncResult?> captureCallLogsAndSync() async {
+  /// runs batch sync via `POST /mobile/calling/devices/{id}/calls` using
+  /// exponential backoff retries on network/5xx failures.
+  Future<CallingSyncResult?> captureCallLogsAndSync({
+    CallingRetryPolicy? retryPolicy,
+    bool useBackoff = true,
+  }) async {
     if (!canSyncCalls) {
       _errorMessage = 'Missing calling_sync create permission.';
       notifyListeners();
@@ -1058,7 +1130,11 @@ class CallingProvider extends ChangeNotifier {
     final captured = await _captureGateway.fetchCallLogsSince(
       registration.registeredAt,
     );
-    return ingestCapturedCalls(captured, syncNow: true);
+    await ingestCapturedCalls(captured, syncNow: false);
+    if (!useBackoff) {
+      return flushPendingSync();
+    }
+    return flushPendingSyncWithBackoff(retryPolicy: retryPolicy);
   }
 
   /// Persists [calls] strictly after `registration.registeredAt` with stable
@@ -1241,7 +1317,20 @@ class CallingProvider extends ChangeNotifier {
 
   /// Flushes pending call synchronization strictly for the currently signed-in
   /// employee's active device registration.
-  Future<CallingSyncResult?> flushPendingSync() async {
+  Future<CallingSyncResult?> flushPendingSync() =>
+      _executeFlushInternal(useBackoff: false);
+
+  /// Flushes pending call synchronization using exponential backoff retries on
+  /// network/5xx failures while strictly preserving original event identity
+  /// (`externalId`, `revision`, and `queueEntryId`).
+  Future<CallingSyncResult?> flushPendingSyncWithBackoff({
+    CallingRetryPolicy? retryPolicy,
+  }) => _executeFlushInternal(useBackoff: true, retryPolicy: retryPolicy);
+
+  Future<CallingSyncResult?> _executeFlushInternal({
+    required bool useBackoff,
+    CallingRetryPolicy? retryPolicy,
+  }) async {
     if (permissions.hasExplicitSource && !canSyncCalls) {
       _errorMessage = 'Missing calling_sync create permission.';
       notifyListeners();
@@ -1256,10 +1345,16 @@ class CallingProvider extends ChangeNotifier {
     }
 
     try {
-      final result = await _syncService.awaitInFlightAndFlush(
-        registration.partitionKey,
-        registeredAtCutoff: registration.registeredAt,
-      );
+      final result = useBackoff
+          ? await _syncService.flushWithBackoff(
+              registration.partitionKey,
+              registeredAtCutoff: registration.registeredAt,
+              retryPolicy: retryPolicy,
+            )
+          : await _syncService.awaitInFlightAndFlush(
+              registration.partitionKey,
+              registeredAtCutoff: registration.registeredAt,
+            );
       _pendingEventCount = result.remainingCount;
       _callHistory = await _localStore.getAllPartitionRecords(
         registration.partitionKey,
@@ -1280,11 +1375,11 @@ class CallingProvider extends ChangeNotifier {
       notifyListeners();
       return result;
     } on ApiException catch (error) {
-      if (error.type == ApiExceptionType.timeout &&
-          _activeDialerSession != null) {
-        _autoDialerNeedsProgressReconciliation = true;
-        notifyListeners();
-      }
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.device,
+        deviceId: registration.deviceId,
+      );
       rethrow;
     }
   }
@@ -1429,6 +1524,13 @@ class CallingProvider extends ChangeNotifier {
       }
       _pendingPostCallItems = updated;
       return response;
+    } on ApiException catch (error) {
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.call,
+        callId: callId,
+      );
+      rethrow;
     } finally {
       _isBusy = false;
       notifyListeners();
@@ -1491,7 +1593,11 @@ class CallingProvider extends ChangeNotifier {
 
       return response;
     } on ApiException catch (error) {
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.call,
+        callId: callId,
+      );
       rethrow;
     } finally {
       _isBusy = false;
@@ -1527,7 +1633,11 @@ class CallingProvider extends ChangeNotifier {
         _callHistory = await _localStore.getAllPartitionRecords(partition);
       }
     } on ApiException catch (error) {
-      _errorMessage = error.message;
+      await handleApiError(
+        error,
+        targetEntity: CallingTargetEntity.call,
+        callId: callId,
+      );
       rethrow;
     } finally {
       _isBusy = false;
@@ -1639,6 +1749,296 @@ class CallingProvider extends ChangeNotifier {
     }
   }
 
+  /// Standardized HTTP error reconciliation across all Trueroot calling APIs:
+  /// - 400: surfaces validation errors without retrying invalid payloads
+  /// - 401: logged/handled after ApiClient token refresh failure
+  /// - 403: immediately halts operation and refreshes permissions & device state
+  /// - 404: refreshes the targeted entity (device, call, session, or queueEntry)
+  /// - 409: re-reads server state (`progress`, device registration, call) and
+  ///   reconciles local state before continuing
+  /// - Network/5xx: records retry/backoff state and marks progress recovery.
+  Future<void> handleApiError(
+    ApiException error, {
+    required CallingTargetEntity targetEntity,
+    String? deviceId,
+    String? callId,
+    String? sessionId,
+    String? statusId,
+    bool fromConfigEndpoint = false,
+  }) async {
+    _lastErrorStatusCode = error.statusCode;
+    _errorMessage = error.message;
+    if (targetEntity == CallingTargetEntity.history) {
+      _historyErrorMessage = error.message;
+    } else if (targetEntity == CallingTargetEntity.performance) {
+      _performanceErrorMessage = error.message;
+    }
+
+    if (error.isBadRequest) {
+      _lastValidationErrors = error.validationErrors;
+      notifyListeners();
+      return;
+    }
+
+    if (error.isUnauthorized) {
+      await stopNativeCallCapture();
+      notifyListeners();
+      return;
+    }
+
+    if (error.isForbidden) {
+      await _reconcileForbidden(
+        targetEntity: targetEntity,
+        deviceId: deviceId,
+        fromConfigEndpoint: fromConfigEndpoint,
+      );
+      return;
+    }
+
+    if (error.isNotFound) {
+      await _reconcileNotFoundEntity(
+        targetEntity: targetEntity,
+        deviceId: deviceId,
+        callId: callId,
+        sessionId: sessionId ?? _activeDialerSession?.sessionId,
+        statusId: statusId ?? _activeDialerSession?.statusId,
+      );
+      return;
+    }
+
+    if (error.isConflict) {
+      await _reconcileConflictEntity(
+        targetEntity: targetEntity,
+        deviceId: deviceId,
+        callId: callId,
+        sessionId: sessionId ?? _activeDialerSession?.sessionId,
+        statusId: statusId ?? _activeDialerSession?.statusId,
+      );
+      return;
+    }
+
+    if (error.isRetryableNetworkOrServer && _activeDialerSession != null) {
+      _autoDialerNeedsProgressReconciliation = true;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _reconcileForbidden({
+    required CallingTargetEntity targetEntity,
+    String? deviceId,
+    required bool fromConfigEndpoint,
+  }) async {
+    _isHaltedByForbidden = true;
+    _isBusy = false;
+    await stopNativeCallCapture();
+
+    final employeeId = _currentEmployeeId;
+    if (employeeId != null && employeeId.isNotEmpty) {
+      _activeDialerOffer = null;
+      await _localStore.clearAutoDialerOffer(employeeId);
+
+      // Refresh user permissions unless the 403 originated from config itself.
+      if (!fromConfigEndpoint) {
+        try {
+          final refreshedConfig = await _repository.fetchConfig();
+          _masterConfig = refreshedConfig;
+          await _localStore.saveCallingConfig(employeeId, refreshedConfig);
+        } on ApiException catch (configError) {
+          if (configError.isForbidden) {
+            _sessionPermissions = CallingPermissions.allDenied;
+            _masterConfig = CallingMasterConfig(
+              postCallUpdateMandatory: _masterConfig.postCallUpdateMandatory,
+              allowExplicitSkip: _masterConfig.allowExplicitSkip,
+              statuses: _masterConfig.statuses,
+              permissions: CallingPermissions.allDenied,
+              fetchedAt: _masterConfig.fetchedAt,
+            );
+          }
+        } catch (_) {}
+      } else {
+        _sessionPermissions = CallingPermissions.allDenied;
+        _masterConfig = CallingMasterConfig(
+          postCallUpdateMandatory: _masterConfig.postCallUpdateMandatory,
+          allowExplicitSkip: _masterConfig.allowExplicitSkip,
+          statuses: _masterConfig.statuses,
+          permissions: CallingPermissions.allDenied,
+          fetchedAt: _masterConfig.fetchedAt,
+        );
+      }
+
+      // Refresh local/device registration state and halt sync/dialing if revoked.
+      if (targetEntity == CallingTargetEntity.device || !canSyncCalls) {
+        final targetId = (deviceId ?? _activeRegistration?.deviceId)?.trim();
+        await _localStore.clearDeviceRegistration(
+          employeeId: employeeId,
+          deviceId: targetId,
+        );
+        _activeRegistration = null;
+        _pendingEventCount = 0;
+        _stage = CallingOnboardingStage.error;
+      } else {
+        _activeRegistration = await _localStore.getDeviceRegistrationForEmployee(
+          employeeId,
+        );
+      }
+    }
+
+    notifyListeners();
+  }
+
+  Future<void> _reconcileNotFoundEntity({
+    required CallingTargetEntity targetEntity,
+    String? deviceId,
+    String? callId,
+    String? sessionId,
+    String? statusId,
+  }) async {
+    final employeeId = _currentEmployeeId;
+    switch (targetEntity) {
+      case CallingTargetEntity.device:
+        await stopNativeCallCapture();
+        final staleId = (deviceId ?? _activeRegistration?.deviceId)?.trim();
+        if (employeeId != null && employeeId.isNotEmpty) {
+          await _localStore.clearDeviceRegistration(
+            employeeId: employeeId,
+            deviceId: staleId,
+          );
+        }
+        _activeRegistration = null;
+        _pendingEventCount = 0;
+        _stage = _noticeAcknowledged
+            ? CallingOnboardingStage.uninitialized
+            : CallingOnboardingStage.noticeRequired;
+        break;
+      case CallingTargetEntity.call:
+        if (callId != null && callId.isNotEmpty) {
+          _pendingPostCallItems = _pendingPostCallItems
+              .where((item) => item.callId != callId)
+              .toList(growable: false);
+          _remoteCallHistory = _remoteCallHistory
+              .where((item) => item.callId != callId)
+              .toList(growable: false);
+        }
+        try {
+          final pending = await _repository.fetchPendingCalls();
+          _mergePendingItems(pending.items, replaceAll: true);
+        } catch (_) {}
+        break;
+      case CallingTargetEntity.session:
+        _activeDialerSession = null;
+        _activeDialerOffer = null;
+        _autoDialerNeedsProgressReconciliation = false;
+        if (employeeId != null && employeeId.isNotEmpty) {
+          await _localStore.clearAutoDialerSession(employeeId);
+          await _localStore.clearAutoDialerOffer(employeeId);
+        }
+        try {
+          _autoDialerStatuses = await _repository.fetchStatuses();
+        } catch (_) {}
+        if (statusId != null && statusId.isNotEmpty) {
+          try {
+            _eligibleLeadsPage = await _repository.fetchEligibleLeads(
+              statusId: statusId,
+              page: 1,
+            );
+          } catch (_) {}
+        }
+        break;
+      case CallingTargetEntity.queueEntry:
+        _activeDialerOffer = null;
+        if (employeeId != null && employeeId.isNotEmpty) {
+          await _localStore.clearAutoDialerOffer(employeeId);
+        }
+        await refreshAutoDialerQueue();
+        break;
+      case CallingTargetEntity.config:
+      case CallingTargetEntity.history:
+      case CallingTargetEntity.performance:
+      case CallingTargetEntity.lead:
+        break;
+    }
+    notifyListeners();
+  }
+
+  Future<void> _reconcileConflictEntity({
+    required CallingTargetEntity targetEntity,
+    String? deviceId,
+    String? callId,
+    String? sessionId,
+    String? statusId,
+  }) async {
+    final employeeId = _currentEmployeeId;
+    switch (targetEntity) {
+      case CallingTargetEntity.device:
+        if (employeeId != null && employeeId.isNotEmpty) {
+          _activeRegistration = await _localStore
+              .getDeviceRegistrationForEmployee(employeeId);
+          if (_activeRegistration == null) {
+            _stage = CallingOnboardingStage.ownershipConflict;
+          }
+        }
+        break;
+      case CallingTargetEntity.session:
+      case CallingTargetEntity.queueEntry:
+        final activeSessionId = sessionId ?? _activeDialerSession?.sessionId;
+        if (activeSessionId != null && activeSessionId.isNotEmpty) {
+          try {
+            final progress = await _repository.fetchSessionProgress(
+              sessionId: activeSessionId,
+            );
+            final current = _activeDialerSession;
+            if (current != null && current.sessionId == activeSessionId) {
+              final updated = current.copyWith(
+                state: progress.state,
+                progress: progress,
+              );
+              _activeDialerSession = updated;
+              await _localStore.saveAutoDialerSession(updated);
+            }
+            if (progress.offeredCount == 0 &&
+                employeeId != null &&
+                employeeId.isNotEmpty) {
+              _activeDialerOffer = null;
+              await _localStore.clearAutoDialerOffer(employeeId);
+            }
+            _autoDialerNeedsProgressReconciliation = false;
+          } catch (_) {}
+        }
+        final activeStatusId = statusId ?? _activeDialerSession?.statusId;
+        if (activeStatusId != null && activeStatusId.isNotEmpty) {
+          try {
+            _eligibleLeadsPage = await _repository.fetchEligibleLeads(
+              statusId: activeStatusId,
+              page: 1,
+            );
+          } catch (_) {}
+        }
+        break;
+      case CallingTargetEntity.call:
+        try {
+          final pending = await _repository.fetchPendingCalls();
+          _mergePendingItems(pending.items, replaceAll: true);
+        } catch (_) {}
+        if (canViewCallHistory) {
+          try {
+            final history = await _repository.fetchCallHistory(
+              filter: _historyFilter,
+            );
+            _remoteCallHistory = history.items;
+            _remoteHistoryTotal = history.total;
+            _remoteHistoryHasMore = history.hasMore;
+          } catch (_) {}
+        }
+        break;
+      case CallingTargetEntity.config:
+      case CallingTargetEntity.history:
+      case CallingTargetEntity.performance:
+      case CallingTargetEntity.lead:
+        break;
+    }
+    notifyListeners();
+  }
+
   /// Clears in-memory session-scoped calling state after forced logout without
   /// deleting or merging another employee's partitioned offline queue.
   void clearInMemorySession() {
@@ -1663,6 +2063,9 @@ class CallingProvider extends ChangeNotifier {
     _historyErrorMessage = null;
     _performanceMetrics = null;
     _performanceErrorMessage = null;
+    _lastValidationErrors = const [];
+    _lastErrorStatusCode = null;
+    _isHaltedByForbidden = false;
     _errorMessage = null;
     _stage = _noticeAcknowledged
         ? CallingOnboardingStage.uninitialized

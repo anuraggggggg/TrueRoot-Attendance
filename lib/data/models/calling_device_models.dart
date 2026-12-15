@@ -555,21 +555,30 @@ class CallingSyncEvent {
 
   /// Complete event snapshot payload sent in `POST /mobile/calling/devices/{id}/calls`.
   Map<String, dynamic> toApiPayload() {
+    final normalizedPhone = normalizeCallingPhoneNumber(phoneNumber);
+    final sanitizedConnection = connectionState.trim().isEmpty
+        ? 'UNKNOWN'
+        : connectionState.trim();
+    final sanitizedDuration = durationSeconds == null
+        ? null
+        : (durationSeconds! < 0 ? 0 : durationSeconds!);
+    final sanitizedQueueEntryId = queueEntryId?.trim();
+
     return {
-      'externalId': externalId,
-      'revision': revision,
-      'phoneNumber': phoneNumber,
+      'externalId': externalId.trim(),
+      'revision': revision < 1 ? 1 : revision,
+      'phoneNumber': normalizedPhone,
       'direction': direction.wireValue,
       'simSlot': simSlot,
-      'connectionState': connectionState,
+      'connectionState': sanitizedConnection,
       'startedAt': formatIso8601WithOffset(
         startedAt,
         timeZoneOffsetMinutes: timeZoneOffsetMinutes,
       ),
-      'durationSeconds': durationSeconds,
+      'durationSeconds': sanitizedDuration,
       'origin': origin.wireValue,
-      if (queueEntryId != null && queueEntryId!.trim().isNotEmpty)
-        'queueEntryId': queueEntryId!.trim(),
+      if (sanitizedQueueEntryId != null && sanitizedQueueEntryId.isNotEmpty)
+        'queueEntryId': sanitizedQueueEntryId,
       'recordingState': recordingState.wireValue,
       if (metadata.isNotEmpty) 'metadata': metadata,
     };

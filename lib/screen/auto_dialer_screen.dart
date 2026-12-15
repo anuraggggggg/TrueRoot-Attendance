@@ -163,6 +163,27 @@ class _AutoDialerScreenState extends State<AutoDialerScreen> {
                   ],
                 ),
               ),
+            if (calling.isHaltedByForbidden || calling.errorMessage != null)
+              Container(
+                margin: EdgeInsets.only(bottom: 12.h),
+                padding: EdgeInsets.all(12.r),
+                decoration: BoxDecoration(
+                  color: Colors.red.shade50,
+                  borderRadius: BorderRadius.circular(12.r),
+                  border: Border.all(color: Colors.red.shade200),
+                ),
+                child: Text(
+                  calling.isHaltedByForbidden
+                      ? (calling.errorMessage ??
+                            'Access denied. Permissions and device registration were refreshed.')
+                      : calling.errorMessage!,
+                  style: GoogleFonts.inter(
+                    fontSize: 12.sp,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.red.shade900,
+                  ),
+                ),
+              ),
             if (progress != null) ...[
               _SessionProgressCard(progress: progress),
               SizedBox(height: 14.h),
@@ -171,7 +192,9 @@ class _AutoDialerScreenState extends State<AutoDialerScreen> {
               _ActiveOfferCard(
                 offer: offer,
                 isBusy: calling.isBusy,
-                onDial: calling.hasMandatoryPendingUpdates
+                onDial:
+                    (calling.hasMandatoryPendingUpdates ||
+                        calling.isHaltedByForbidden)
                     ? null
                     : () => _dialOffer(offer),
                 onSkip: calling.isBusy
@@ -185,7 +208,9 @@ class _AutoDialerScreenState extends State<AutoDialerScreen> {
                 height: 50.h,
                 child: ElevatedButton(
                   onPressed:
-                      (calling.isBusy || calling.hasMandatoryPendingUpdates)
+                      (calling.isBusy ||
+                          calling.hasMandatoryPendingUpdates ||
+                          calling.isHaltedByForbidden)
                       ? null
                       : () async {
                           if (calling.autoDialerNeedsProgressReconciliation) {

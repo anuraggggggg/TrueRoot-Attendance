@@ -30,6 +30,7 @@ class ApiClient {
   final http.Client _httpClient;
   final AuthTokenStore _tokenStore;
   final String _baseUrl;
+  Future<bool>? _inFlightRefresh;
 
   Future<ApiResponse<dynamic>> get(
     String path, {
@@ -185,14 +186,24 @@ class ApiClient {
       );
     } on ApiException catch (error) {
       stopwatch.stop();
-      ApiDebugger.logApiError(
-        method: method,
-        uri: uri,
-        duration: stopwatch.elapsed,
-        statusCode: error.statusCode,
-        message: error.message,
-        errorBody: error.body,
-      );
+      if (error.isBadRequest) {
+        ApiDebugger.logValidationError(
+          method: method,
+          uri: uri,
+          message: error.message,
+          validationErrors: error.validationErrors,
+          errorBody: error.body,
+        );
+      } else {
+        ApiDebugger.logApiError(
+          method: method,
+          uri: uri,
+          duration: stopwatch.elapsed,
+          statusCode: error.statusCode,
+          message: error.message,
+          errorBody: error.body,
+        );
+      }
       rethrow;
     } catch (error) {
       stopwatch.stop();
@@ -459,6 +470,23 @@ class ApiClient {
   }
 
   Future<bool> _refreshAccessToken() async {
+    final existing = _inFlightRefresh;
+    if (existing != null) {
+      return existing;
+    }
+
+    final refreshFuture = _performTokenRefresh();
+    _inFlightRefresh = refreshFuture;
+    try {
+      return await refreshFuture;
+    } finally {
+      if (identical(_inFlightRefresh, refreshFuture)) {
+        _inFlightRefresh = null;
+      }
+    }
+  }
+
+  Future<bool> _performTokenRefresh() async {
     final refreshToken = await _tokenStore.getRefreshToken();
     if (refreshToken == null || refreshToken.isEmpty) {
       await _tokenStore.clear();
@@ -467,27 +495,35 @@ class ApiClient {
 
     final identity = await DeviceIdentityService.instance.getIdentity();
     final uri = _buildUri('/auth/refresh', null);
-    final response = await _httpClient
-        .post(
-          uri,
-          headers: {
-            HttpHeaders.acceptHeader: 'application/json',
-            HttpHeaders.contentTypeHeader: 'application/json',
-            HttpHeaders.cookieHeader: 'refreshToken=$refreshToken',
-            'X-Client-App': AppConfig.clientAppHeader,
-            'X-Device-Id': identity.deviceId,
-            'X-Platform': identity.platform,
-            'X-App-Version': identity.appVersion,
-          },
-          body: jsonEncode({
-            'refreshToken': refreshToken,
-            'deviceId': identity.deviceId,
-          }),
-        )
-        .timeout(ApiConstants.requestTimeout);
+    final http.Response response;
+    try {
+      response = await _httpClient
+          .post(
+            uri,
+            headers: {
+              HttpHeaders.acceptHeader: 'application/json',
+              HttpHeaders.contentTypeHeader: 'application/json',
+              HttpHeaders.cookieHeader: 'refreshToken=$refreshToken',
+              'X-Client-App': AppConfig.clientAppHeader,
+              'X-Device-Id': identity.deviceId,
+              'X-Platform': identity.platform,
+              'X-App-Version': identity.appVersion,
+            },
+            body: jsonEncode({
+              'refreshToken': refreshToken,
+              'deviceId': identity.deviceId,
+            }),
+          )
+          .timeout(ApiConstants.requestTimeout);
+    } catch (_) {
+      return false;
+    }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      await _tokenStore.clear();
+      if (response.statusCode == HttpStatus.unauthorized ||
+          response.statusCode == HttpStatus.forbidden) {
+        await _tokenStore.clear();
+      }
       return false;
     }
 
@@ -568,13 +604,76 @@ class ApiClient {
       );
     }
 
+    final validationErrors = response.statusCode == HttpStatus.badRequest
+        ? _extractValidationErrors(decodedBody)
+        : const <String>[];
+    final baseMessage =
+        _readMessage(decodedBody) ?? _defaultMessage(response.statusCode);
+    final combinedMessage =
+        (response.statusCode == HttpStatus.badRequest &&
+            validationErrors.isNotEmpty)
+        ? '$baseMessage (${validationErrors.join('; ')})'
+        : baseMessage;
+
     throw ApiException(
       type: _exceptionType(response.statusCode),
       statusCode: response.statusCode,
-      message:
-          _readMessage(decodedBody) ?? _defaultMessage(response.statusCode),
+      message: combinedMessage,
       body: decodedBody,
+      validationErrors: validationErrors,
     );
+  }
+
+  List<String> _extractValidationErrors(Object? body) {
+    if (body is! Map) return const <String>[];
+    final map = Map<String, dynamic>.from(body);
+    final result = <String>[];
+
+    final rawErrors =
+        map['errors'] ??
+        map['fieldErrors'] ??
+        map['validationErrors'] ??
+        map['issues'] ??
+        map['details'];
+    if (rawErrors is List) {
+      for (final entry in rawErrors) {
+        if (entry is Map) {
+          final entryMap = Map<String, dynamic>.from(entry);
+          final field =
+              (entryMap['field'] ?? entryMap['path'] ?? entryMap['param'])
+                  ?.toString()
+                  .trim();
+          final msg =
+              (entryMap['message'] ?? entryMap['msg'] ?? entryMap['error'])
+                  ?.toString()
+                  .trim();
+          if (msg != null && msg.isNotEmpty) {
+            result.add(
+              field != null && field.isNotEmpty ? '$field: $msg' : msg,
+            );
+          }
+        } else if (entry != null && entry.toString().trim().isNotEmpty) {
+          result.add(entry.toString().trim());
+        }
+      }
+    } else if (rawErrors is Map) {
+      for (final entry in rawErrors.entries) {
+        final key = entry.key.toString().trim();
+        final value = entry.value;
+        if (value is List) {
+          for (final item in value) {
+            final text = item?.toString().trim();
+            if (text != null && text.isNotEmpty) {
+              result.add('$key: $text');
+            }
+          }
+        } else if (value != null && value.toString().trim().isNotEmpty) {
+          result.add('$key: ${value.toString().trim()}');
+        }
+      }
+    }
+
+    return List.unmodifiable(result);
   }
 
   Object? _decodeBody(String body) {
@@ -607,12 +706,16 @@ class ApiClient {
 
   ApiExceptionType _exceptionType(int statusCode) {
     switch (statusCode) {
+      case 400:
+        return ApiExceptionType.badRequest;
       case 401:
         return ApiExceptionType.unauthorized;
       case 403:
         return ApiExceptionType.forbidden;
       case 404:
         return ApiExceptionType.notFound;
+      case 409:
+        return ApiExceptionType.conflict;
     }
 
     if (statusCode >= 500) {
@@ -623,12 +726,16 @@ class ApiClient {
 
   String _defaultMessage(int statusCode) {
     switch (statusCode) {
+      case 400:
+        return 'Validation failed. Please verify the calling request payload.';
       case 401:
         return 'Unauthorized. Please log in again.';
       case 403:
         return 'Access denied. You are not allowed to perform this action.';
       case 404:
         return 'Requested resource was not found.';
+      case 409:
+        return 'State conflict detected. Reconciling with server state.';
     }
 
     if (statusCode >= 500) {

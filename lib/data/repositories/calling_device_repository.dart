@@ -1,6 +1,7 @@
 import 'package:trueroot_attendance/data/api/api_client.dart';
 import 'package:trueroot_attendance/data/api/api_constants.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
+import 'package:trueroot_attendance/data/api/calling_retry_policy.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
 import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
 import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
@@ -24,8 +25,10 @@ class CallingDeviceRepository {
   CallingDeviceRepository({
     ApiClient? apiClient,
     AuthTokenStore? tokenStore,
+    CallingRetryPolicy? retryPolicy,
     String baseUrl = ApiConstants.baseUrl,
   }) : _tokenStore = tokenStore ?? AuthTokenStore(),
+       _retryPolicy = retryPolicy ?? const CallingRetryPolicy(),
        _baseUrl = _validateHttpsBaseUrl(baseUrl),
        _apiClient =
            apiClient ??
@@ -37,10 +40,12 @@ class CallingDeviceRepository {
   static const int maxBatchSize = 100;
 
   final AuthTokenStore _tokenStore;
+  final CallingRetryPolicy _retryPolicy;
   final String _baseUrl;
   final ApiClient _apiClient;
 
   String get baseUrl => _baseUrl;
+  CallingRetryPolicy get retryPolicy => _retryPolicy;
 
   static String _validateHttpsBaseUrl(String baseUrl) {
     final trimmed = baseUrl.trim();
@@ -192,41 +197,115 @@ class CallingDeviceRepository {
       }
     }
 
+    final payloadBody = {
+      'events': events.map((e) => e.toApiPayload()).toList(growable: false),
+    };
+    final path =
+        '/mobile/calling/devices/${Uri.encodeComponent(partition.deviceRegistrationId)}/calls';
+
     await _ensureAuthenticatedToken();
 
     final response = await _apiClient.post(
-      '/mobile/calling/devices/${Uri.encodeComponent(partition.deviceRegistrationId)}/calls',
-      body: {
-        'events': events.map((e) => e.toApiPayload()).toList(growable: false),
-      },
+      path,
+      body: payloadBody,
       requiresAuth: true,
     );
 
     return CallingBatchSyncResponse.fromApiResponse(response.data);
   }
 
+  /// Retries idempotent batch sync with exponential backoff on network/5xx
+  /// failures while strictly preserving identical `externalId`, `revision`, and
+  /// `queueEntryId` values across every attempt. Never retries 4xx errors.
+  Future<CallingBatchSyncResponse> syncCallEventsBatchWithRetry({
+    required CallingPartitionKey partition,
+    required List<CallingSyncEvent> events,
+    CallingRetryPolicy? retryPolicy,
+    void Function(int retryAttempt, Duration delay, ApiException error)?
+    onRetry,
+  }) async {
+    if (events.isEmpty) {
+      return const CallingBatchSyncResponse(
+        records: <CallingBatchSyncRecord>[],
+      );
+    }
+    if (events.length > maxBatchSize) {
+      throw ArgumentError.value(
+        events.length,
+        'events',
+        'A single batch sync request must contain at most $maxBatchSize events.',
+      );
+    }
+    for (final event in events) {
+      if (!event.belongsTo(partition)) {
+        throw StateError(
+          'Refusing to upload calling event ${event.externalId} from '
+          '(${event.employeeId}, ${event.deviceRegistrationId}) under active '
+          'partition (${partition.employeeId}, ${partition.deviceRegistrationId}).',
+        );
+      }
+      if (event.externalId.trim().isEmpty || event.revision < 1) {
+        throw StateError(
+          'Call event must have a persisted externalId and revision >= 1 before sync.',
+        );
+      }
+    }
+
+    final immutablePayload = {
+      'events': events.map((e) => e.toApiPayload()).toList(growable: false),
+    };
+    final path =
+        '/mobile/calling/devices/${Uri.encodeComponent(partition.deviceRegistrationId)}/calls';
+    final effectivePolicy = retryPolicy ?? _retryPolicy;
+
+    return effectivePolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.post(
+          path,
+          body: immutablePayload,
+          requiresAuth: true,
+        );
+        return CallingBatchSyncResponse.fromApiResponse(response.data);
+      },
+      onRetry: onRetry,
+    );
+  }
+
   /// Reads effective Calling Master configuration (`postCallUpdateMandatory`,
   /// live master status IDs, and skip policy) via `GET /mobile/calling/config`.
-  Future<CallingMasterConfig> fetchConfig() async {
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/mobile/calling/config',
-      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      requiresAuth: true,
+  Future<CallingMasterConfig> fetchConfig({bool retryOnTransient = true}) async {
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/mobile/calling/config',
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+          requiresAuth: true,
+        );
+        return CallingMasterConfig.fromApiResponse(response.data);
+      },
+      maxRetriesOverride: retryOnTransient ? _retryPolicy.maxReadRetries : 0,
     );
-    return CallingMasterConfig.fromApiResponse(response.data);
   }
 
   /// Fetches pending post-call updates/matches via `GET /mobile/calling/pending`
   /// for mandatory mode recovery on app restart/resume.
-  Future<CallingPendingSummaryResponse> fetchPendingCalls() async {
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/mobile/calling/pending',
-      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      requiresAuth: true,
+  Future<CallingPendingSummaryResponse> fetchPendingCalls({
+    bool retryOnTransient = true,
+  }) async {
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/mobile/calling/pending',
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+          requiresAuth: true,
+        );
+        return CallingPendingSummaryResponse.fromApiResponse(response.data);
+      },
+      maxRetriesOverride: retryOnTransient ? _retryPolicy.maxReadRetries : 0,
     );
-    return CallingPendingSummaryResponse.fromApiResponse(response.data);
   }
 
   /// Fetches visible candidate leads for an ambiguous call via
@@ -238,15 +317,20 @@ class CallingDeviceRepository {
     if (trimmedId.isEmpty) {
       throw ArgumentError.value(callId, 'callId', 'callId must not be empty.');
     }
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.post(
-      '/mobile/calling/calls/${Uri.encodeComponent(trimmedId)}/match',
-      body: const <String, dynamic>{},
-      requiresAuth: true,
-    );
-    return CallingMatchResponse.fromApiResponse(
-      response.data,
-      fallbackCallId: trimmedId,
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.post(
+          '/mobile/calling/calls/${Uri.encodeComponent(trimmedId)}/match',
+          body: const <String, dynamic>{},
+          requiresAuth: true,
+        );
+        return CallingMatchResponse.fromApiResponse(
+          response.data,
+          fallbackCallId: trimmedId,
+        );
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
     );
   }
 
@@ -296,39 +380,44 @@ class CallingDeviceRepository {
 
   /// Fetches active master statuses via `GET /mobile/calling/statuses`.
   Future<List<CallingMasterStatusOption>> fetchStatuses() async {
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/mobile/calling/statuses',
-      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      requiresAuth: true,
-    );
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/mobile/calling/statuses',
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+          requiresAuth: true,
+        );
 
-    final raw = response.data;
-    List<dynamic>? list;
-    if (raw is List) {
-      list = raw;
-    } else if (raw is Map) {
-      final map = Map<String, dynamic>.from(raw);
-      final data = map['data'] is Map
-          ? Map<String, dynamic>.from(map['data'] as Map)
-          : map;
-      final candidate =
-          data['statuses'] ??
-          data['items'] ??
-          data['records'] ??
-          map['data'];
-      if (candidate is List) list = candidate;
-    }
-    if (list == null) return const <CallingMasterStatusOption>[];
-    return list
-        .whereType<Map>()
-        .map(
-          (item) => CallingMasterStatusOption.fromJson(
-            Map<String, dynamic>.from(item),
-          ),
-        )
-        .where((s) => s.id.isNotEmpty)
-        .toList(growable: false);
+        final raw = response.data;
+        List<dynamic>? list;
+        if (raw is List) {
+          list = raw;
+        } else if (raw is Map) {
+          final map = Map<String, dynamic>.from(raw);
+          final data = map['data'] is Map
+              ? Map<String, dynamic>.from(map['data'] as Map)
+              : map;
+          final candidate =
+              data['statuses'] ??
+              data['items'] ??
+              data['records'] ??
+              map['data'];
+          if (candidate is List) list = candidate;
+        }
+        if (list == null) return const <CallingMasterStatusOption>[];
+        return list
+            .whereType<Map>()
+            .map(
+              (item) => CallingMasterStatusOption.fromJson(
+                Map<String, dynamic>.from(item),
+              ),
+            )
+            .where((s) => s.id.isNotEmpty)
+            .toList(growable: false);
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
+    );
   }
 
   /// Previews eligible assigned leads for [statusId] via
@@ -345,17 +434,22 @@ class CallingDeviceRepository {
         'statusId must not be empty.',
       );
     }
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/mobile/calling/eligible',
-      queryParameters: {'statusId': trimmedStatusId, 'page': page},
-      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      requiresAuth: true,
-    );
-    return CallingEligibleLeadsPage.fromApiResponse(
-      response.data,
-      statusId: trimmedStatusId,
-      fallbackPage: page,
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/mobile/calling/eligible',
+          queryParameters: {'statusId': trimmedStatusId, 'page': page},
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+          requiresAuth: true,
+        );
+        return CallingEligibleLeadsPage.fromApiResponse(
+          response.data,
+          statusId: trimmedStatusId,
+          fallbackPage: page,
+        );
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
     );
   }
 
@@ -427,15 +521,20 @@ class CallingDeviceRepository {
         'sessionId must not be empty.',
       );
     }
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/mobile/calling/sessions/${Uri.encodeComponent(trimmedId)}/progress',
-      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
-      requiresAuth: true,
-    );
-    return CallingSessionProgress.fromApiResponse(
-      response.data,
-      fallbackSessionId: trimmedId,
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/mobile/calling/sessions/${Uri.encodeComponent(trimmedId)}/progress',
+          headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+          requiresAuth: true,
+        );
+        return CallingSessionProgress.fromApiResponse(
+          response.data,
+          fallbackSessionId: trimmedId,
+        );
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
     );
   }
 
@@ -472,13 +571,18 @@ class CallingDeviceRepository {
   Future<CallingHistoryResponse> fetchCallHistory({
     CallingHistoryFilter filter = const CallingHistoryFilter(),
   }) async {
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/calling/history',
-      queryParameters: filter.toQueryParameters(),
-      requiresAuth: true,
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/calling/history',
+          queryParameters: filter.toQueryParameters(),
+          requiresAuth: true,
+        );
+        return CallingHistoryResponse.fromApiResponse(response.data);
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
     );
-    return CallingHistoryResponse.fromApiResponse(response.data);
   }
 
   /// Fetches hierarchy-scoped calling performance metrics
@@ -486,19 +590,28 @@ class CallingDeviceRepository {
   Future<CallingPerformanceMetrics> fetchCallingPerformance({
     CallingPerformanceFilter filter = const CallingPerformanceFilter(),
   }) async {
-    await _ensureAuthenticatedToken();
-    final response = await _apiClient.get(
-      '/calling/performance',
-      queryParameters: filter.toQueryParameters(),
-      requiresAuth: true,
+    return _retryPolicy.execute(
+      () async {
+        await _ensureAuthenticatedToken();
+        final response = await _apiClient.get(
+          '/calling/performance',
+          queryParameters: filter.toQueryParameters(),
+          requiresAuth: true,
+        );
+        return CallingPerformanceMetrics.fromApiResponse(response.data);
+      },
+      maxRetriesOverride: _retryPolicy.maxReadRetries,
     );
-    return CallingPerformanceMetrics.fromApiResponse(response.data);
   }
 
   /// Deletes the server recording for [callId].
   Future<void> deleteCallRecording({required String callId}) async {
+    final trimmedId = callId.trim();
+    if (trimmedId.isEmpty) {
+      throw ArgumentError.value(callId, 'callId', 'callId must not be empty.');
+    }
     await _ensureAuthenticatedToken();
-    final encodedId = Uri.encodeComponent(callId);
+    final encodedId = Uri.encodeComponent(trimmedId);
     await _apiClient.delete(
       '/calling/calls/$encodedId/recording',
       requiresAuth: true,
@@ -512,12 +625,24 @@ class CallingDeviceRepository {
     String? callId,
     String? notes,
   }) async {
+    final trimmedPhone = phone.trim();
+    final trimmedName = name.trim();
+    if (trimmedName.isEmpty) {
+      throw ArgumentError.value(name, 'name', 'Lead name must not be empty.');
+    }
+    if (trimmedPhone.isEmpty) {
+      throw ArgumentError.value(
+        phone,
+        'phone',
+        'Phone number must not be empty.',
+      );
+    }
     await _ensureAuthenticatedToken();
     final response = await _apiClient.post(
       '/leads',
       body: {
-        'name': name.trim(),
-        'phone': phone.trim(),
+        'name': trimmedName,
+        'phone': trimmedPhone,
         if (callId != null && callId.trim().isNotEmpty)
           'callId': callId.trim(),
         if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),

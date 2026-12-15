@@ -97,6 +97,20 @@ class ApiDebugger {
     );
   }
 
+  static void logValidationError({
+    required String method,
+    required Uri uri,
+    required String message,
+    List<String> validationErrors = const <String>[],
+    Object? errorBody,
+  }) {
+    if (!kDebugMode) return;
+    debugPrint(
+      '⚠️ VALIDATION ERROR (400) $method $uri: $message '
+      'fields=$validationErrors body=$errorBody',
+    );
+  }
+
   static void logUnexpectedError({
     required String method,
     required Uri uri,

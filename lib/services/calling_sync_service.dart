@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:trueroot_attendance/data/api/api_exception.dart';
+import 'package:trueroot_attendance/data/api/calling_retry_policy.dart';
 import 'package:trueroot_attendance/data/local/calling_local_store.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/repositories/calling_device_repository.dart';
@@ -30,24 +32,43 @@ class CallingSyncResult {
 /// Manages strictly partitioned offline calling event persistence, idempotent
 /// `(externalId, revision)` batch synchronization (1..100 events/request), and
 /// flush completion before logout or device handoff.
+class CallingSyncRetryState {
+  const CallingSyncRetryState({
+    this.consecutiveFailures = 0,
+    this.nextRetryAt,
+    this.lastError,
+  });
+
+  final int consecutiveFailures;
+  final DateTime? nextRetryAt;
+  final ApiException? lastError;
+}
+
 class CallingSyncService {
   CallingSyncService({
     CallingLocalStore? localStore,
     CallingDeviceRepository? repository,
+    CallingRetryPolicy? retryPolicy,
     this.batchUploader,
   }) : _localStore = localStore ?? CallingLocalStore(),
-       _repository = repository ?? CallingDeviceRepository();
+       _repository = repository ?? CallingDeviceRepository(),
+       _retryPolicy = retryPolicy ?? const CallingRetryPolicy();
 
   static const int maxBatchSize = CallingDeviceRepository.maxBatchSize;
 
   final CallingLocalStore _localStore;
   final CallingDeviceRepository _repository;
+  final CallingRetryPolicy _retryPolicy;
   final CallingBatchUploader? batchUploader;
 
   Future<CallingSyncResult>? _inFlightFlush;
   CallingPartitionKey? _inFlightPartition;
+  final Map<CallingPartitionKey, CallingSyncRetryState> _retryStates = {};
 
   bool get isSyncInFlight => _inFlightFlush != null;
+
+  CallingSyncRetryState retryStateFor(CallingPartitionKey partition) =>
+      _retryStates[partition] ?? const CallingSyncRetryState();
 
   /// Persists a new or updated call locally with a stable `externalId` and
   /// monotonically increasing `revision` BEFORE any network sync attempt.
@@ -191,6 +212,10 @@ class CallingSyncService {
   Future<CallingSyncResult> _executeFlush(
     CallingPartitionKey partition, {
     DateTime? registeredAtCutoff,
+    CallingRetryPolicy? retryPolicy,
+    bool useExponentialBackoff = false,
+    void Function(int retryAttempt, Duration delay, ApiException error)?
+    onRetry,
   }) async {
     final pending = await _localStore.getPendingEvents(partition);
     final scopedEvents = pending
@@ -205,6 +230,7 @@ class CallingSyncService {
         .toList(growable: false);
 
     if (scopedEvents.isEmpty) {
+      _retryStates.remove(partition);
       return CallingSyncResult(
         partition: partition,
         uploadedCount: 0,
@@ -212,29 +238,100 @@ class CallingSyncService {
       );
     }
 
-    final uploader =
+    final effectivePolicy = retryPolicy ?? _retryPolicy;
+    final Future<CallingBatchSyncResponse> Function(
+      CallingPartitionKey,
+      List<CallingSyncEvent>,
+    ) uploader =
         batchUploader ??
         (CallingPartitionKey key, List<CallingSyncEvent> batch) =>
-            _repository.syncCallEventsBatch(partition: key, events: batch);
+            useExponentialBackoff
+            ? _repository.syncCallEventsBatchWithRetry(
+                partition: key,
+                events: batch,
+                retryPolicy: effectivePolicy,
+                onRetry: onRetry,
+              )
+            : _repository.syncCallEventsBatch(partition: key, events: batch);
 
     final allSyncedRecords = <CallingBatchSyncRecord>[];
     var uploadedCount = 0;
 
-    for (var start = 0; start < scopedEvents.length; start += maxBatchSize) {
-      final end = math.min(start + maxBatchSize, scopedEvents.length);
-      final batch = scopedEvents.sublist(start, end);
-      final response = await uploader(partition, batch);
-      await _localStore.applyBatchSyncRecords(partition, response.records);
-      allSyncedRecords.addAll(response.records);
-      uploadedCount += response.records.length;
+    try {
+      for (var start = 0; start < scopedEvents.length; start += maxBatchSize) {
+        final end = math.min(start + maxBatchSize, scopedEvents.length);
+        final batch = scopedEvents.sublist(start, end);
+        final response = (useExponentialBackoff && batchUploader != null)
+            ? await effectivePolicy.execute(
+                () => uploader(partition, batch),
+                onRetry: onRetry,
+              )
+            : await uploader(partition, batch);
+        await _localStore.applyBatchSyncRecords(partition, response.records);
+        allSyncedRecords.addAll(response.records);
+        uploadedCount += response.records.length;
+      }
+
+      _retryStates.remove(partition);
+      final remaining = await _localStore.getPendingEvents(partition);
+      return CallingSyncResult(
+        partition: partition,
+        uploadedCount: uploadedCount,
+        remainingCount: remaining.length,
+        syncedRecords: allSyncedRecords,
+      );
+    } on ApiException catch (error) {
+      if (effectivePolicy.shouldRetry(error)) {
+        final previous = _retryStates[partition];
+        final nextFailureCount = (previous?.consecutiveFailures ?? 0) + 1;
+        final nextDelay = effectivePolicy.delayForAttempt(nextFailureCount);
+        _retryStates[partition] = CallingSyncRetryState(
+          consecutiveFailures: nextFailureCount,
+          nextRetryAt: DateTime.now().toUtc().add(nextDelay),
+          lastError: error,
+        );
+      } else {
+        // Non-retryable 4xx (400 validation, 401/403 auth, 404, 409): halt backoff.
+        _retryStates.remove(partition);
+      }
+      rethrow;
+    }
+  }
+
+  /// Flushes pending calling events for [partition] using exponential backoff
+  /// retries on transient network and 5xx failures while strictly preserving the
+  /// persisted `externalId`, `revision`, and `queueEntryId` across retries.
+  ///
+  /// Does NOT retry HTTP 400 validation, 401/403 auth, 404 missing, or 409 conflict errors.
+  Future<CallingSyncResult> flushWithBackoff(
+    CallingPartitionKey partition, {
+    DateTime? registeredAtCutoff,
+    CallingRetryPolicy? retryPolicy,
+    void Function(int retryAttempt, Duration delay, ApiException error)?
+    onRetry,
+  }) async {
+    if (_inFlightFlush != null) {
+      try {
+        await _inFlightFlush;
+      } catch (_) {}
     }
 
-    final remaining = await _localStore.getPendingEvents(partition);
-    return CallingSyncResult(
-      partition: partition,
-      uploadedCount: uploadedCount,
-      remainingCount: remaining.length,
-      syncedRecords: allSyncedRecords,
+    final future = _executeFlush(
+      partition,
+      registeredAtCutoff: registeredAtCutoff,
+      retryPolicy: retryPolicy,
+      useExponentialBackoff: true,
+      onRetry: onRetry,
     );
+    _inFlightFlush = future;
+    _inFlightPartition = partition;
+    try {
+      return await future;
+    } finally {
+      if (identical(_inFlightFlush, future)) {
+        _inFlightFlush = null;
+        _inFlightPartition = null;
+      }
+    }
   }
 }
