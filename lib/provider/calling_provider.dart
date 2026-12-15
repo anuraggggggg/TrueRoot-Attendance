@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,7 @@ import 'package:trueroot_attendance/data/local/calling_local_store.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/repositories/calling_device_repository.dart';
 import 'package:trueroot_attendance/services/calling_sync_service.dart';
+import 'package:trueroot_attendance/services/native_call_capture_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 
 enum CallingOnboardingStage {
@@ -47,24 +49,35 @@ class CallingProvider extends ChangeNotifier {
     CallingDeviceRepository? repository,
     CallingSyncService? syncService,
     PermissionOnboardingService? permissionService,
+    NativeCallCaptureGateway? captureGateway,
+    CrmDialerOriginTracker? dialerOriginTracker,
     bool Function()? isAndroidPlatform,
   }) : _localStore = localStore ?? CallingLocalStore(),
        _repository = repository ?? CallingDeviceRepository(),
        _syncService =
            syncService ??
-           CallingSyncService(
-             localStore: localStore,
-             repository: repository,
-           ),
+           CallingSyncService(localStore: localStore, repository: repository),
        _permissionService =
            permissionService ?? PermissionOnboardingService.instance,
+       _captureGateway =
+           captureGateway ??
+           MethodChannelNativeCallCaptureGateway(
+             isAndroidPlatform: isAndroidPlatform,
+           ),
+       _dialerOriginTracker =
+           dialerOriginTracker ?? CrmDialerOriginTracker(),
        _isAndroidPlatform = isAndroidPlatform ?? (() => Platform.isAndroid);
 
   final CallingLocalStore _localStore;
   final CallingDeviceRepository _repository;
   final CallingSyncService _syncService;
   final PermissionOnboardingService _permissionService;
+  final NativeCallCaptureGateway _captureGateway;
+  final CrmDialerOriginTracker _dialerOriginTracker;
   final bool Function() _isAndroidPlatform;
+
+  StreamSubscription<NativeCallEvent>? _nativeEventsSubscription;
+  bool _isMonitoringNativeCalls = false;
 
   CallingOnboardingStage _stage = CallingOnboardingStage.uninitialized;
   bool _noticeAcknowledged = false;
@@ -96,9 +109,8 @@ class CallingProvider extends ChangeNotifier {
       _currentEmployeeId != null &&
       _activeRegistration!.employeeId == _currentEmployeeId;
 
-  CallingPartitionKey? get currentPartition => isRegisteredForCurrentEmployee
-      ? _activeRegistration!.partitionKey
-      : null;
+  CallingPartitionKey? get currentPartition =>
+      isRegisteredForCurrentEmployee ? _activeRegistration!.partitionKey : null;
 
   /// Loads persisted installation state and employee-partitioned calling
   /// registration for [employeeId].
@@ -107,8 +119,7 @@ class CallingProvider extends ChangeNotifier {
     bool autoRegisterIfReady = true,
   }) async {
     final trimmedEmployee = employeeId?.trim();
-    _currentEmployeeId =
-        (trimmedEmployee == null || trimmedEmployee.isEmpty)
+    _currentEmployeeId = (trimmedEmployee == null || trimmedEmployee.isEmpty)
         ? null
         : trimmedEmployee;
     _errorMessage = null;
@@ -142,6 +153,7 @@ class CallingProvider extends ChangeNotifier {
           .checkPhoneAndCallLogPermission();
       _stage = CallingOnboardingStage.registered;
       notifyListeners();
+      unawaited(startNativeCallCapture());
       return;
     }
 
@@ -202,7 +214,8 @@ class CallingProvider extends ChangeNotifier {
 
   /// Complete onboarding helper: ensures notice acknowledged -> requests Android
   /// phone/call-log permissions -> registers device via HTTPS + CRM bearer token.
-  Future<CallingDeviceRegistration?> completeNoticePermissionsAndRegister() async {
+  Future<CallingDeviceRegistration?>
+  completeNoticePermissionsAndRegister() async {
     if (!_noticeAcknowledged || _installationId == null) {
       throw StateError(
         'Cannot complete calling setup before acknowledging the mandatory company-phone call-logging notice.',
@@ -252,6 +265,7 @@ class CallingProvider extends ChangeNotifier {
         registration.partitionKey,
       );
       _stage = CallingOnboardingStage.registered;
+      unawaited(startNativeCallCapture());
       return registration;
     } on CallingOwnershipConflictException catch (conflictError) {
       final staleLocal = await _localStore.getActiveDeviceRegistration();
@@ -324,6 +338,171 @@ class CallingProvider extends ChangeNotifier {
     }
   }
 
+  /// Notes a CRM-initiated outgoing dial attempt. Never creates a call record
+  /// on its own; only tags an actual captured outgoing call as `CRM_MANUAL`.
+  void registerCrmManualCallAttempt(String phoneNumber, {DateTime? initiatedAt}) {
+    _dialerOriginTracker.registerCrmManualCallAttempt(
+      phoneNumber: phoneNumber,
+      initiatedAt: initiatedAt,
+    );
+  }
+
+  /// Starts listening to native Android call-state and call-log changes when
+  /// registered and permissions are granted.
+  Future<void> startNativeCallCapture() async {
+    if (!isRegisteredForCurrentEmployee || _isMonitoringNativeCalls) return;
+    if (_isAndroidPlatform() && !(_phonePermissionStatus?.isGranted ?? false)) {
+      return;
+    }
+
+    try {
+      await _captureGateway.startMonitoring();
+      _nativeEventsSubscription ??= _captureGateway.events.listen((event) {
+        if (event.type == 'CALL_LOG_CHANGED' ||
+            (event.type == 'CALL_STATE_CHANGED' &&
+                event.connectionState == 'IDLE')) {
+          unawaited(captureCallLogsAndSync());
+        }
+      });
+      _isMonitoringNativeCalls = true;
+    } catch (_) {
+      // Ignore if native monitoring is unavailable on current platform/permissions.
+    }
+  }
+
+  Future<void> stopNativeCallCapture() async {
+    await _nativeEventsSubscription?.cancel();
+    _nativeEventsSubscription = null;
+    if (_isMonitoringNativeCalls) {
+      _isMonitoringNativeCalls = false;
+      try {
+        await _captureGateway.stopMonitoring();
+      } catch (_) {}
+    }
+  }
+
+  /// Queries native Android call logs since the device `registeredAt` cutoff,
+  /// persists new/changed records locally with `(externalId, revision)`, and
+  /// runs batch sync via `POST /mobile/calling/devices/{id}/calls`.
+  Future<CallingSyncResult?> captureCallLogsAndSync() async {
+    final registration = _activeRegistration;
+    final employeeId = _currentEmployeeId;
+    if (registration == null ||
+        employeeId == null ||
+        registration.employeeId != employeeId) {
+      return null;
+    }
+
+    final captured = await _captureGateway.fetchCallLogsSince(
+      registration.registeredAt,
+    );
+    return ingestCapturedCalls(captured, syncNow: true);
+  }
+
+  /// Persists [calls] strictly after `registration.registeredAt` with stable
+  /// `externalId` and monotonically increasing `revision`, then optionally syncs.
+  Future<CallingSyncResult?> ingestCapturedCalls(
+    List<NativeCapturedCall> calls, {
+    bool syncNow = true,
+  }) async {
+    final registration = _activeRegistration;
+    final employeeId = _currentEmployeeId;
+    if (registration == null ||
+        employeeId == null ||
+        registration.employeeId != employeeId) {
+      return null;
+    }
+
+    for (final call in calls) {
+      if (!call.startedAt.toUtc().isAfter(registration.registeredAt.toUtc())) {
+        continue;
+      }
+
+      final origin = _dialerOriginTracker.consumeOriginForCapturedCall(
+        direction: call.direction,
+        phoneNumber: call.phoneNumber,
+        startedAt: call.startedAt,
+      );
+      final recordingState = call.recordingSupported
+          ? ((call.durationSeconds ?? 0) > 0 ||
+                    call.connectionState == 'CONNECTED'
+                ? CallRecordingState.pendingUpload
+                : CallRecordingState.none)
+          : CallRecordingState.unsupported;
+
+      await _syncService.captureAndPersistCall(
+        registration: registration,
+        nativeCallId: call.nativeCallId,
+        direction: call.direction,
+        startedAt: call.startedAt,
+        phoneNumber: call.phoneNumber,
+        simSlot: call.simSlot,
+        connectionState: call.connectionState,
+        timeZoneOffsetMinutes: call.timeZoneOffsetMinutes,
+        durationSeconds: call.durationSeconds,
+        origin: origin,
+        recordingState: recordingState,
+      );
+    }
+
+    _pendingEventCount = await _syncService.pendingCount(
+      registration.partitionKey,
+    );
+    notifyListeners();
+
+    if (!syncNow) {
+      return null;
+    }
+    return flushPendingSync();
+  }
+
+  /// Updates metadata on an existing local call record, increments `revision`,
+  /// persists locally BEFORE syncing, and triggers batch sync.
+  Future<CallingSyncResult?> updateCallMetadataAndSync({
+    required String externalId,
+    String? phoneNumber,
+    bool clearPhoneNumber = false,
+    int? simSlot,
+    bool clearSimSlot = false,
+    String? connectionState,
+    int? durationSeconds,
+    bool clearDurationSeconds = false,
+    CallOrigin? origin,
+    CallRecordingState? recordingState,
+    Map<String, dynamic>? metadata,
+    bool syncNow = true,
+  }) async {
+    final registration = _activeRegistration;
+    final employeeId = _currentEmployeeId;
+    if (registration == null ||
+        employeeId == null ||
+        registration.employeeId != employeeId) {
+      throw StateError('No active calling registration for current employee.');
+    }
+
+    await _syncService.updateMetadataAndMarkDirty(
+      partition: registration.partitionKey,
+      externalId: externalId,
+      phoneNumber: phoneNumber,
+      clearPhoneNumber: clearPhoneNumber,
+      simSlot: simSlot,
+      clearSimSlot: clearSimSlot,
+      connectionState: connectionState,
+      durationSeconds: durationSeconds,
+      clearDurationSeconds: clearDurationSeconds,
+      origin: origin,
+      recordingState: recordingState,
+      metadata: metadata,
+    );
+    _pendingEventCount = await _syncService.pendingCount(
+      registration.partitionKey,
+    );
+    notifyListeners();
+
+    if (!syncNow) return null;
+    return flushPendingSync();
+  }
+
   /// Enqueues an offline calling event strictly partitioned under the current
   /// employee ID and active server device registration ID.
   Future<void> enqueueCallEvent(CallingSyncEvent event) async {
@@ -357,6 +536,7 @@ class CallingProvider extends ChangeNotifier {
 
     final result = await _syncService.awaitInFlightAndFlush(
       registration.partitionKey,
+      registeredAtCutoff: registration.registeredAt,
     );
     _pendingEventCount = result.remainingCount;
     notifyListeners();
@@ -372,6 +552,7 @@ class CallingProvider extends ChangeNotifier {
   Future<CallingLogoutHandoffResult> prepareLogoutHandoff({
     String? employeeIdOverride,
   }) async {
+    await stopNativeCallCapture();
     final employeeId = (employeeIdOverride ?? _currentEmployeeId)?.trim();
     CallingDeviceRegistration? registration = _activeRegistration;
 
@@ -403,6 +584,7 @@ class CallingProvider extends ChangeNotifier {
     try {
       final syncResult = await _syncService.awaitInFlightAndFlush(
         registration.partitionKey,
+        registeredAtCutoff: registration.registeredAt,
       );
       flushedCount = syncResult.uploadedCount;
       _pendingEventCount = syncResult.remainingCount;
@@ -457,6 +639,8 @@ class CallingProvider extends ChangeNotifier {
   /// Clears in-memory session-scoped calling state after forced logout without
   /// deleting or merging another employee's partitioned offline queue.
   void clearInMemorySession() {
+    unawaited(stopNativeCallCapture());
+    _dialerOriginTracker.clear();
     _currentEmployeeId = null;
     _activeRegistration = null;
     _ownershipConflict = null;
@@ -467,5 +651,10 @@ class CallingProvider extends ChangeNotifier {
         : CallingOnboardingStage.noticeRequired;
     notifyListeners();
   }
-}
 
+  @override
+  void dispose() {
+    unawaited(stopNativeCallCapture());
+    super.dispose();
+  }
+}

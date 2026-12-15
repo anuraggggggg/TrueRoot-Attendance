@@ -1,5 +1,103 @@
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 
+enum CallDirection {
+  incoming('INCOMING'),
+  outgoing('OUTGOING');
+
+  const CallDirection(this.wireValue);
+  final String wireValue;
+
+  static CallDirection parse(String? raw) {
+    final normalized = raw?.trim().toUpperCase() ?? '';
+    if (normalized == 'OUTGOING' || normalized == 'OUTBOUND') {
+      return CallDirection.outgoing;
+    }
+    return CallDirection.incoming;
+  }
+}
+
+enum CallOrigin {
+  crmManual('CRM_MANUAL'),
+  unknown('UNKNOWN');
+
+  const CallOrigin(this.wireValue);
+  final String wireValue;
+
+  static CallOrigin parse(String? raw) {
+    final normalized = raw?.trim().toUpperCase() ?? '';
+    if (normalized == 'CRM_MANUAL') {
+      return CallOrigin.crmManual;
+    }
+    return CallOrigin.unknown;
+  }
+}
+
+enum CallRecordingState {
+  pendingUpload('PENDING_UPLOAD'),
+  uploaded('UPLOADED'),
+  unsupported('UNSUPPORTED'),
+  unavailable('UNAVAILABLE'),
+  none('NONE');
+
+  const CallRecordingState(this.wireValue);
+  final String wireValue;
+
+  static CallRecordingState parse(String? raw) {
+    final normalized = raw?.trim().toUpperCase() ?? '';
+    for (final value in CallRecordingState.values) {
+      if (value.wireValue == normalized) return value;
+    }
+    return CallRecordingState.unsupported;
+  }
+}
+
+/// Formats [timestamp] as ISO 8601 with an explicit timezone offset
+/// (for example `2026-12-12T10:01:00+05:30`).
+String formatIso8601WithOffset(
+  DateTime timestamp, {
+  int? timeZoneOffsetMinutes,
+}) {
+  final offsetMinutes =
+      timeZoneOffsetMinutes ??
+      (timestamp.isUtc ? 0 : timestamp.timeZoneOffset.inMinutes);
+  final shifted = timestamp.toUtc().add(Duration(minutes: offsetMinutes));
+
+  final year = shifted.year.toString().padLeft(4, '0');
+  final month = shifted.month.toString().padLeft(2, '0');
+  final day = shifted.day.toString().padLeft(2, '0');
+  final hour = shifted.hour.toString().padLeft(2, '0');
+  final minute = shifted.minute.toString().padLeft(2, '0');
+  final second = shifted.second.toString().padLeft(2, '0');
+
+  final sign = offsetMinutes >= 0 ? '+' : '-';
+  final absMinutes = offsetMinutes.abs();
+  final offsetHours = (absMinutes ~/ 60).toString().padLeft(2, '0');
+  final offsetMins = (absMinutes % 60).toString().padLeft(2, '0');
+
+  return '$year-$month-${day}T$hour:$minute:$second$sign$offsetHours:$offsetMins';
+}
+
+/// Normalizes phone numbers captured from Android call logs, returning `null`
+/// for withheld, restricted, unknown, or empty numbers.
+String? normalizeCallingPhoneNumber(String? raw) {
+  final trimmed = raw?.trim();
+  if (trimmed == null || trimmed.isEmpty) return null;
+  final lower = trimmed.toLowerCase();
+  if (trimmed == '-1' ||
+      trimmed == '-2' ||
+      trimmed == '-3' ||
+      lower == 'unknown' ||
+      lower == 'private' ||
+      lower == 'private number' ||
+      lower == 'withheld' ||
+      lower == 'restricted' ||
+      lower == 'anonymous' ||
+      lower == 'unavailable') {
+    return null;
+  }
+  return trimmed;
+}
+
 /// Strict composite partition key for all local/offline calling data.
 ///
 /// Ensures offline events, cursors, and sync metadata are isolated by both
@@ -253,61 +351,229 @@ class CallingOwnershipConflictException extends ApiException {
   final CallingOwnershipConflict conflict;
 }
 
-/// Offline/pending calling sync event partitioned by [employeeId] and
-/// [deviceRegistrationId].
+/// Idempotent local/offline call snapshot partitioned by [employeeId] and
+/// [deviceRegistrationId], carrying a stable [externalId] and monotonically
+/// increasing [revision] starting at `1`.
 class CallingSyncEvent {
-  const CallingSyncEvent({
-    required this.eventId,
+  CallingSyncEvent({
+    required this.externalId,
     required this.employeeId,
     required this.deviceRegistrationId,
-    required this.phoneNumber,
     required this.direction,
-    required this.occurredAt,
-    required this.durationSeconds,
+    required this.startedAt,
+    this.revision = 1,
+    this.nativeCallId,
+    String? phoneNumber,
+    this.simSlot,
+    this.connectionState = 'UNKNOWN',
+    int? timeZoneOffsetMinutes,
+    this.durationSeconds,
+    this.origin = CallOrigin.unknown,
+    this.recordingState = CallRecordingState.unsupported,
+    this.serverId,
+    this.syncedRevision,
+    this.pendingSync = true,
     this.metadata = const <String, dynamic>{},
     this.createdAt,
-  });
+  }) : assert(revision >= 1, 'revision must start at 1'),
+       assert(
+         durationSeconds == null || durationSeconds >= 0,
+         'durationSeconds must be null or non-negative',
+       ),
+       phoneNumber = normalizeCallingPhoneNumber(phoneNumber),
+       timeZoneOffsetMinutes =
+           timeZoneOffsetMinutes ??
+           (startedAt.isUtc ? 0 : startedAt.timeZoneOffset.inMinutes);
 
-  final String eventId;
+  final String externalId;
+  final int revision;
   final String employeeId;
   final String deviceRegistrationId;
-  final String phoneNumber;
-  final String direction;
-  final DateTime occurredAt;
-  final int durationSeconds;
+  final String? nativeCallId;
+  final String? phoneNumber;
+  final CallDirection direction;
+  final int? simSlot;
+  final String connectionState;
+  final DateTime startedAt;
+  final int timeZoneOffsetMinutes;
+
+  /// `0` for measured zero duration, `null` when duration is unknown.
+  final int? durationSeconds;
+  final CallOrigin origin;
+  final CallRecordingState recordingState;
+
+  /// Server-assigned record ID returned in batch sync `records`.
+  final String? serverId;
+
+  /// Highest [revision] acknowledged by the server.
+  final int? syncedRevision;
+
+  final bool pendingSync;
   final Map<String, dynamic> metadata;
   final DateTime? createdAt;
+
+  String get eventId => externalId;
+
+  bool get needsSync =>
+      pendingSync || syncedRevision == null || syncedRevision! < revision;
 
   bool belongsTo(CallingPartitionKey partition) {
     return employeeId.trim() == partition.employeeId &&
         deviceRegistrationId.trim() == partition.deviceRegistrationId;
   }
 
+  /// Creates an updated snapshot with [revision] incremented by `1` and marked
+  /// pending synchronization.
+  CallingSyncEvent incrementRevision({
+    String? phoneNumber,
+    bool clearPhoneNumber = false,
+    CallDirection? direction,
+    int? simSlot,
+    bool clearSimSlot = false,
+    String? connectionState,
+    DateTime? startedAt,
+    int? timeZoneOffsetMinutes,
+    int? durationSeconds,
+    bool clearDurationSeconds = false,
+    CallOrigin? origin,
+    CallRecordingState? recordingState,
+    Map<String, dynamic>? metadata,
+  }) {
+    return CallingSyncEvent(
+      externalId: externalId,
+      revision: revision + 1,
+      employeeId: employeeId,
+      deviceRegistrationId: deviceRegistrationId,
+      nativeCallId: nativeCallId,
+      phoneNumber: clearPhoneNumber ? null : (phoneNumber ?? this.phoneNumber),
+      direction: direction ?? this.direction,
+      simSlot: clearSimSlot ? null : (simSlot ?? this.simSlot),
+      connectionState: connectionState ?? this.connectionState,
+      startedAt: startedAt ?? this.startedAt,
+      timeZoneOffsetMinutes:
+          timeZoneOffsetMinutes ?? this.timeZoneOffsetMinutes,
+      durationSeconds: clearDurationSeconds
+          ? null
+          : (durationSeconds ?? this.durationSeconds),
+      origin: origin ?? this.origin,
+      recordingState: recordingState ?? this.recordingState,
+      serverId: serverId,
+      syncedRevision: syncedRevision,
+      pendingSync: true,
+      metadata: metadata ?? this.metadata,
+      createdAt: createdAt,
+    );
+  }
+
+  CallingSyncEvent markSynced({
+    required String? serverId,
+    required int acknowledgedRevision,
+  }) {
+    final resolvedServerId = (serverId != null && serverId.trim().isNotEmpty)
+        ? serverId.trim()
+        : this.serverId;
+    final highestSynced =
+        syncedRevision != null && syncedRevision! > acknowledgedRevision
+        ? syncedRevision!
+        : acknowledgedRevision;
+    return CallingSyncEvent(
+      externalId: externalId,
+      revision: revision,
+      employeeId: employeeId,
+      deviceRegistrationId: deviceRegistrationId,
+      nativeCallId: nativeCallId,
+      phoneNumber: phoneNumber,
+      direction: direction,
+      simSlot: simSlot,
+      connectionState: connectionState,
+      startedAt: startedAt,
+      timeZoneOffsetMinutes: timeZoneOffsetMinutes,
+      durationSeconds: durationSeconds,
+      origin: origin,
+      recordingState: recordingState,
+      serverId: resolvedServerId,
+      syncedRevision: highestSynced,
+      pendingSync: highestSynced < revision,
+      metadata: metadata,
+      createdAt: createdAt,
+    );
+  }
+
+  /// Complete event snapshot payload sent in `POST /mobile/calling/devices/{id}/calls`.
+  Map<String, dynamic> toApiPayload() {
+    return {
+      'externalId': externalId,
+      'revision': revision,
+      'phoneNumber': phoneNumber,
+      'direction': direction.wireValue,
+      'simSlot': simSlot,
+      'connectionState': connectionState,
+      'startedAt': formatIso8601WithOffset(
+        startedAt,
+        timeZoneOffsetMinutes: timeZoneOffsetMinutes,
+      ),
+      'durationSeconds': durationSeconds,
+      'origin': origin.wireValue,
+      'recordingState': recordingState.wireValue,
+      if (metadata.isNotEmpty) 'metadata': metadata,
+    };
+  }
+
   Map<String, dynamic> toJson() {
     return {
-      'eventId': eventId,
+      'externalId': externalId,
+      'revision': revision,
       'employeeId': employeeId,
       'deviceRegistrationId': deviceRegistrationId,
+      if (nativeCallId != null) 'nativeCallId': nativeCallId,
       'phoneNumber': phoneNumber,
-      'direction': direction,
-      'occurredAt': occurredAt.toUtc().toIso8601String(),
+      'direction': direction.wireValue,
+      'simSlot': simSlot,
+      'connectionState': connectionState,
+      'startedAt': startedAt.toUtc().toIso8601String(),
+      'timeZoneOffsetMinutes': timeZoneOffsetMinutes,
       'durationSeconds': durationSeconds,
+      'origin': origin.wireValue,
+      'recordingState': recordingState.wireValue,
+      if (serverId != null) 'serverId': serverId,
+      if (syncedRevision != null) 'syncedRevision': syncedRevision,
+      'pendingSync': pendingSync,
       'metadata': metadata,
       if (createdAt != null) 'createdAt': createdAt!.toUtc().toIso8601String(),
     };
   }
 
   factory CallingSyncEvent.fromJson(Map<String, dynamic> json) {
+    final extId =
+        _firstNonEmptyString(json, const ['externalId', 'eventId']) ?? '';
+    final revRaw = (json['revision'] as num?)?.toInt() ?? 1;
+    final startedRaw =
+        json['startedAt']?.toString() ?? json['occurredAt']?.toString() ?? '';
+    final parsedStartedAt =
+        DateTime.tryParse(startedRaw)?.toUtc() ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+
     return CallingSyncEvent(
-      eventId: json['eventId']?.toString() ?? '',
+      externalId: extId,
+      revision: revRaw < 1 ? 1 : revRaw,
       employeeId: json['employeeId']?.toString() ?? '',
       deviceRegistrationId: json['deviceRegistrationId']?.toString() ?? '',
-      phoneNumber: json['phoneNumber']?.toString() ?? '',
-      direction: json['direction']?.toString() ?? 'OUTBOUND',
-      occurredAt:
-          DateTime.tryParse(json['occurredAt']?.toString() ?? '')?.toUtc() ??
-          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      durationSeconds: (json['durationSeconds'] as num?)?.toInt() ?? 0,
+      nativeCallId: json['nativeCallId']?.toString(),
+      phoneNumber: json['phoneNumber']?.toString(),
+      direction: CallDirection.parse(json['direction']?.toString()),
+      simSlot: (json['simSlot'] as num?)?.toInt(),
+      connectionState: json['connectionState']?.toString() ?? 'UNKNOWN',
+      startedAt: parsedStartedAt,
+      timeZoneOffsetMinutes:
+          (json['timeZoneOffsetMinutes'] as num?)?.toInt() ?? 0,
+      durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
+      origin: CallOrigin.parse(json['origin']?.toString()),
+      recordingState: CallRecordingState.parse(
+        json['recordingState']?.toString(),
+      ),
+      serverId: json['serverId']?.toString(),
+      syncedRevision: (json['syncedRevision'] as num?)?.toInt(),
+      pendingSync: json['pendingSync'] != false,
       metadata: json['metadata'] is Map
           ? Map<String, dynamic>.from(json['metadata'] as Map)
           : const <String, dynamic>{},
@@ -315,6 +581,64 @@ class CallingSyncEvent {
         json['createdAt']?.toString() ?? '',
       )?.toUtc(),
     );
+  }
+}
+
+/// Server acknowledgment item returned inside `records` from
+/// `POST /mobile/calling/devices/{id}/calls`.
+class CallingBatchSyncRecord {
+  const CallingBatchSyncRecord({
+    required this.externalId,
+    required this.id,
+    required this.revision,
+  });
+
+  final String externalId;
+  final String id;
+  final int revision;
+
+  factory CallingBatchSyncRecord.fromJson(Map<String, dynamic> json) {
+    final externalId =
+        _firstNonEmptyString(json, const ['externalId', 'external_id']) ?? '';
+    final id = _firstNonEmptyString(json, const ['id', 'callId', 'call_id']) ?? '';
+    final revision = (json['revision'] as num?)?.toInt() ?? 1;
+    return CallingBatchSyncRecord(
+      externalId: externalId,
+      id: id,
+      revision: revision < 1 ? 1 : revision,
+    );
+  }
+}
+
+class CallingBatchSyncResponse {
+  const CallingBatchSyncResponse({required this.records});
+
+  final List<CallingBatchSyncRecord> records;
+
+  factory CallingBatchSyncResponse.fromApiResponse(Object? body) {
+    final root = body is Map
+        ? Map<String, dynamic>.from(body)
+        : const <String, dynamic>{};
+    final container = root['data'] is Map
+        ? Map<String, dynamic>.from(root['data'] as Map)
+        : root;
+
+    final rawRecords = container['records'] ?? root['records'];
+    if (rawRecords is! List) {
+      return const CallingBatchSyncResponse(records: <CallingBatchSyncRecord>[]);
+    }
+
+    final parsed = rawRecords
+        .whereType<Map>()
+        .map(
+          (item) => CallingBatchSyncRecord.fromJson(
+            Map<String, dynamic>.from(item),
+          ),
+        )
+        .where((record) => record.externalId.isNotEmpty)
+        .toList(growable: false);
+
+    return CallingBatchSyncResponse(records: parsed);
   }
 }
 

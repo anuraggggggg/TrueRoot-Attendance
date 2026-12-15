@@ -15,7 +15,8 @@ class CallingReleaseResult {
 }
 
 /// HTTPS + CRM Bearer-authenticated repository for Android calling device
-/// registration, ownership conflict detection, event sync, and logout release.
+/// registration, ownership conflict detection, idempotent batch call sync,
+/// and logout release.
 class CallingDeviceRepository {
   CallingDeviceRepository({
     ApiClient? apiClient,
@@ -29,6 +30,8 @@ class CallingDeviceRepository {
              tokenStore: tokenStore,
              baseUrl: _validateHttpsBaseUrl(baseUrl),
            );
+
+  static const int maxBatchSize = 100;
 
   final AuthTokenStore _tokenStore;
   final String _baseUrl;
@@ -150,33 +153,51 @@ class CallingDeviceRepository {
     }
   }
 
-  /// Uploads a batch of pending call events strictly scoped to [partition].
-  Future<void> uploadCallEvents({
+  /// Uploads 1 to 100 complete call event snapshots via
+  /// `POST /mobile/calling/devices/{id}/calls` with `{"events": [...]}` and
+  /// parses the returned `records` mapping `externalId` to server `id` and
+  /// `revision`.
+  Future<CallingBatchSyncResponse> syncCallEventsBatch({
     required CallingPartitionKey partition,
     required List<CallingSyncEvent> events,
   }) async {
-    if (events.isEmpty) return;
+    if (events.isEmpty) {
+      return const CallingBatchSyncResponse(records: <CallingBatchSyncRecord>[]);
+    }
+    if (events.length > maxBatchSize) {
+      throw ArgumentError.value(
+        events.length,
+        'events',
+        'A single batch sync request must contain at most $maxBatchSize events.',
+      );
+    }
 
     for (final event in events) {
       if (!event.belongsTo(partition)) {
         throw StateError(
-          'Refusing to upload calling event ${event.eventId} from '
+          'Refusing to upload calling event ${event.externalId} from '
           '(${event.employeeId}, ${event.deviceRegistrationId}) under active '
           'partition (${partition.employeeId}, ${partition.deviceRegistrationId}).',
+        );
+      }
+      if (event.externalId.trim().isEmpty || event.revision < 1) {
+        throw StateError(
+          'Call event must have a persisted externalId and revision >= 1 before sync.',
         );
       }
     }
 
     await _ensureAuthenticatedToken();
 
-    await _apiClient.post(
-      '/mobile/calling/events',
+    final response = await _apiClient.post(
+      '/mobile/calling/devices/${Uri.encodeComponent(partition.deviceRegistrationId)}/calls',
       body: {
-        'deviceId': partition.deviceRegistrationId,
-        'events': events.map((e) => e.toJson()).toList(growable: false),
+        'events': events.map((e) => e.toApiPayload()).toList(growable: false),
       },
       requiresAuth: true,
     );
+
+    return CallingBatchSyncResponse.fromApiResponse(response.data);
   }
 
   static bool _isOwnershipConflict(ApiException error) {
@@ -207,4 +228,3 @@ class CallingDeviceRepository {
         normalizedMessage.contains('requires release');
   }
 }
-

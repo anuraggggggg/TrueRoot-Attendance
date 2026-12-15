@@ -182,18 +182,169 @@ class CallingLocalStore {
       );
     }
 
-    final existing = await getPendingEvents(partition);
+    final existing = await getAllPartitionRecords(partition);
     final updated = <CallingSyncEvent>[
       for (final item in existing)
-        if (item.eventId != event.eventId) item,
+        if (item.externalId != event.externalId) item,
       event,
     ];
     await _writePartitionEvents(partition, updated);
   }
 
-  /// Returns only unsent events belonging strictly to [partition].
-  /// Any event from another employee or device registration is never returned.
-  Future<List<CallingSyncEvent>> getPendingEvents(
+  /// Captures or updates a call record locally BEFORE any network sync attempt.
+  ///
+  /// - Enforces that [startedAt] is strictly after [registration.registeredAt];
+  ///   returns `null` without persisting if the call occurred at or before
+  ///   device registration.
+  /// - Generates and persists a stable `externalId` and `revision = 1` for new
+  ///   calls.
+  /// - Preserves `externalId` and increments `revision` monotonically if an
+  ///   existing call's metadata changed.
+  Future<CallingSyncEvent?> upsertCapturedCall({
+    required CallingDeviceRegistration registration,
+    required String nativeCallId,
+    required CallDirection direction,
+    required DateTime startedAt,
+    String? phoneNumber,
+    int? simSlot,
+    String connectionState = 'UNKNOWN',
+    int? timeZoneOffsetMinutes,
+    int? durationSeconds,
+    CallOrigin origin = CallOrigin.unknown,
+    CallRecordingState recordingState = CallRecordingState.unsupported,
+    Map<String, dynamic> metadata = const <String, dynamic>{},
+    String? externalIdOverride,
+  }) async {
+    if (!startedAt.toUtc().isAfter(registration.registeredAt.toUtc())) {
+      return null;
+    }
+
+    final partition = registration.partitionKey;
+    final allRecords = await getAllPartitionRecords(partition);
+    final normalizedPhone = normalizeCallingPhoneNumber(phoneNumber);
+    final normalizedNativeId = nativeCallId.trim();
+
+    CallingSyncEvent? existing;
+    for (final record in allRecords) {
+      if ((normalizedNativeId.isNotEmpty &&
+              record.nativeCallId == normalizedNativeId) ||
+          (externalIdOverride != null &&
+              record.externalId == externalIdOverride)) {
+        existing = record;
+        break;
+      }
+    }
+
+    if (existing == null) {
+      final created = CallingSyncEvent(
+        externalId: (externalIdOverride != null &&
+                externalIdOverride.trim().isNotEmpty)
+            ? externalIdOverride.trim()
+            : _uuid.v4(),
+        revision: 1,
+        employeeId: registration.employeeId,
+        deviceRegistrationId: registration.deviceId,
+        nativeCallId: normalizedNativeId.isEmpty ? null : normalizedNativeId,
+        phoneNumber: normalizedPhone,
+        direction: direction,
+        simSlot: simSlot,
+        connectionState: connectionState,
+        startedAt: startedAt.toUtc(),
+        timeZoneOffsetMinutes: timeZoneOffsetMinutes,
+        durationSeconds: durationSeconds,
+        origin: origin,
+        recordingState: recordingState,
+        pendingSync: true,
+        metadata: metadata,
+        createdAt: DateTime.now().toUtc(),
+      );
+      await _writePartitionEvents(partition, [...allRecords, created]);
+      return created;
+    }
+
+    final changed =
+        existing.phoneNumber != normalizedPhone ||
+        existing.direction != direction ||
+        existing.simSlot != simSlot ||
+        existing.connectionState != connectionState ||
+        existing.startedAt.toUtc() != startedAt.toUtc() ||
+        existing.durationSeconds != durationSeconds ||
+        existing.origin != origin ||
+        existing.recordingState != recordingState ||
+        !_mapsEqual(existing.metadata, metadata);
+
+    if (!changed) {
+      return existing;
+    }
+
+    final next = existing.incrementRevision(
+      phoneNumber: normalizedPhone,
+      clearPhoneNumber: normalizedPhone == null,
+      direction: direction,
+      simSlot: simSlot,
+      clearSimSlot: simSlot == null,
+      connectionState: connectionState,
+      startedAt: startedAt.toUtc(),
+      timeZoneOffsetMinutes: timeZoneOffsetMinutes,
+      durationSeconds: durationSeconds,
+      clearDurationSeconds: durationSeconds == null,
+      origin: origin,
+      recordingState: recordingState,
+      metadata: metadata,
+    );
+    final updated = [
+      for (final record in allRecords)
+        if (record.externalId == existing.externalId) next else record,
+    ];
+    await _writePartitionEvents(partition, updated);
+    return next;
+  }
+
+  /// Increments `revision` monotonically and persists updated metadata locally
+  /// for an existing call in [partition] before triggering re-sync.
+  Future<CallingSyncEvent> updateCallMetadata({
+    required CallingPartitionKey partition,
+    required String externalId,
+    String? phoneNumber,
+    bool clearPhoneNumber = false,
+    int? simSlot,
+    bool clearSimSlot = false,
+    String? connectionState,
+    int? durationSeconds,
+    bool clearDurationSeconds = false,
+    CallOrigin? origin,
+    CallRecordingState? recordingState,
+    Map<String, dynamic>? metadata,
+  }) async {
+    final allRecords = await getAllPartitionRecords(partition);
+    final index = allRecords.indexWhere((r) => r.externalId == externalId);
+    if (index < 0) {
+      throw StateError(
+        'Call record $externalId not found in partition ${partition.storageSuffix}.',
+      );
+    }
+
+    final updatedRecord = allRecords[index].incrementRevision(
+      phoneNumber: phoneNumber,
+      clearPhoneNumber: clearPhoneNumber,
+      simSlot: simSlot,
+      clearSimSlot: clearSimSlot,
+      connectionState: connectionState,
+      durationSeconds: durationSeconds,
+      clearDurationSeconds: clearDurationSeconds,
+      origin: origin,
+      recordingState: recordingState,
+      metadata: metadata,
+    );
+    final updatedList = [...allRecords];
+    updatedList[index] = updatedRecord;
+    await _writePartitionEvents(partition, updatedList);
+    return updatedRecord;
+  }
+
+  /// Returns all locally stored call records (synced and unsynced) strictly
+  /// belonging to [partition].
+  Future<List<CallingSyncEvent>> getAllPartitionRecords(
     CallingPartitionKey partition,
   ) async {
     final prefs = await _preferencesProvider();
@@ -214,15 +365,49 @@ class CallingLocalStore {
     }
   }
 
+  /// Returns only unsent/dirty events belonging strictly to [partition].
+  /// Any event from another employee or device registration is never returned.
+  Future<List<CallingSyncEvent>> getPendingEvents(
+    CallingPartitionKey partition,
+  ) async {
+    final all = await getAllPartitionRecords(partition);
+    return all.where((event) => event.needsSync).toList(growable: false);
+  }
+
+  /// Persists server `id` and acknowledged `revision` mappings from
+  /// `POST /mobile/calling/devices/{id}/calls`.
+  Future<void> applyBatchSyncRecords(
+    CallingPartitionKey partition,
+    List<CallingBatchSyncRecord> serverRecords,
+  ) async {
+    if (serverRecords.isEmpty) return;
+    final byExternalId = <String, CallingBatchSyncRecord>{
+      for (final record in serverRecords) record.externalId: record,
+    };
+
+    final existing = await getAllPartitionRecords(partition);
+    final updated = <CallingSyncEvent>[
+      for (final item in existing)
+        if (byExternalId.containsKey(item.externalId))
+          item.markSynced(
+            serverId: byExternalId[item.externalId]!.id,
+            acknowledgedRevision: byExternalId[item.externalId]!.revision,
+          )
+        else
+          item,
+    ];
+    await _writePartitionEvents(partition, updated);
+  }
+
   Future<void> removePendingEvents(
     CallingPartitionKey partition,
     Iterable<String> eventIds,
   ) async {
     final idsToRemove = eventIds.toSet();
     if (idsToRemove.isEmpty) return;
-    final existing = await getPendingEvents(partition);
+    final existing = await getAllPartitionRecords(partition);
     final remaining = existing
-        .where((event) => !idsToRemove.contains(event.eventId))
+        .where((event) => !idsToRemove.contains(event.externalId))
         .toList(growable: false);
     await _writePartitionEvents(partition, remaining);
   }
@@ -324,4 +509,13 @@ class CallingLocalStore {
 
   String _partitionCursorKey(CallingPartitionKey partition) =>
       '$_partitionCursorPrefix${partition.storageSuffix}';
+
+  static bool _mapsEqual(Map<String, dynamic> a, Map<String, dynamic> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (final key in a.keys) {
+      if (!b.containsKey(key) || a[key] != b[key]) return false;
+    }
+    return true;
+  }
 }

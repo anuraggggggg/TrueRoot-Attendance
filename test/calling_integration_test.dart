@@ -23,6 +23,7 @@ import 'package:trueroot_attendance/screen/calling_device_handoff_screen.dart';
 import 'package:trueroot_attendance/screen/company_call_logging_notice_screen.dart';
 import 'package:trueroot_attendance/services/calling_sync_service.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
+import 'package:trueroot_attendance/services/native_call_capture_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 
 class _InMemoryAuthTokenStore extends AuthTokenStore {
@@ -246,12 +247,12 @@ void main() {
         );
 
         final emp1Event = CallingSyncEvent(
-          eventId: 'evt-emp1-1',
+          externalId: 'evt-emp1-1',
           employeeId: 'emp-1',
           deviceRegistrationId: 'dev-1',
           phoneNumber: '+919999999999',
-          direction: 'OUTBOUND',
-          occurredAt: DateTime.utc(2026, 12, 15, 10, 0),
+          direction: CallDirection.outgoing,
+          startedAt: DateTime.utc(2026, 12, 15, 10, 0),
           durationSeconds: 45,
         );
 
@@ -272,8 +273,18 @@ void main() {
             <(CallingPartitionKey, List<CallingSyncEvent>)>[];
         final syncService = CallingSyncService(
           localStore: store,
-          eventsUploader: (partition, events) async {
+          batchUploader: (partition, events) async {
             uploadedBatches.add((partition, events));
+            return CallingBatchSyncResponse(
+              records: [
+                for (final e in events)
+                  CallingBatchSyncRecord(
+                    externalId: e.externalId,
+                    id: 'srv-${e.externalId}',
+                    revision: e.revision,
+                  ),
+              ],
+            );
           },
         );
 
@@ -551,12 +562,12 @@ void main() {
         await store.enqueueOfflineEvent(
           partition: partition,
           event: CallingSyncEvent(
-            eventId: 'evt-queued-1',
+            externalId: 'evt-queued-1',
             employeeId: 'emp-1',
             deviceRegistrationId: 'dev-active-1',
             phoneNumber: '+919876543210',
-            direction: 'INBOUND',
-            occurredAt: DateTime.utc(2026, 12, 15, 11, 30),
+            direction: CallDirection.incoming,
+            startedAt: DateTime.utc(2026, 12, 15, 11, 30),
             durationSeconds: 120,
           ),
         );
@@ -566,12 +577,12 @@ void main() {
             deviceRegistrationId: 'dev-other',
           ),
           event: CallingSyncEvent(
-            eventId: 'evt-other-emp',
+            externalId: 'evt-other-emp',
             employeeId: 'emp-other',
             deviceRegistrationId: 'dev-other',
             phoneNumber: '+911111111111',
-            direction: 'OUTBOUND',
-            occurredAt: DateTime.utc(2026, 12, 14, 15, 0),
+            direction: CallDirection.outgoing,
+            startedAt: DateTime.utc(2026, 12, 14, 15, 0),
             durationSeconds: 10,
           ),
         );
@@ -597,15 +608,26 @@ void main() {
             );
           }
           if (request.method == 'POST' &&
-              request.url.path.endsWith('/mobile/calling/events')) {
+              request.url.path.endsWith('/mobile/calling/devices/dev-active-1/calls')) {
             expect(request.headers['authorization'], 'Bearer jwt-active');
             final body = jsonDecode(request.body) as Map<String, dynamic>;
             final events = body['events'] as List<dynamic>;
             expect(events, hasLength(1));
-            expect(events.first['eventId'], 'evt-queued-1');
-            callOrder.add('sync:${events.first['eventId']}');
+            expect(events.first['externalId'], 'evt-queued-1');
+            callOrder.add('sync:${events.first['externalId']}');
             await syncCompleter.future;
-            return http.Response(jsonEncode({'ok': true}), 200);
+            return http.Response(
+              jsonEncode({
+                'records': [
+                  {
+                    'externalId': 'evt-queued-1',
+                    'id': 'srv-call-1',
+                    'revision': 1,
+                  },
+                ],
+              }),
+              200,
+            );
           }
           if (request.method == 'DELETE' &&
               request.url.path.endsWith('/mobile/calling/devices/dev-active-1')) {
@@ -697,12 +719,12 @@ void main() {
         await store.enqueueOfflineEvent(
           partition: reg1.partitionKey,
           event: CallingSyncEvent(
-            eventId: 'evt-offline-1',
+            externalId: 'evt-offline-1',
             employeeId: 'emp-1',
             deviceRegistrationId: 'dev-emp1',
             phoneNumber: '+919876500000',
-            direction: 'OUTBOUND',
-            occurredAt: DateTime.utc(2026, 12, 15, 8, 30),
+            direction: CallDirection.outgoing,
+            startedAt: DateTime.utc(2026, 12, 15, 8, 30),
             durationSeconds: 30,
           ),
         );
@@ -719,7 +741,7 @@ void main() {
               200,
             );
           }
-          if (request.url.path.endsWith('/mobile/calling/events')) {
+          if (request.url.path.endsWith('/mobile/calling/devices/dev-emp1/calls')) {
             return http.Response(
               jsonEncode({'message': 'Server unavailable'}),
               503,
@@ -786,4 +808,330 @@ void main() {
       },
     );
   });
+
+  group('Native Call Capture, Payload Rules & Idempotent Batch Sync', () {
+    test(
+      'enforces registeredAt cutoff, dialer-offer guard, ISO8601 offset, withheld null, duration 0/null, and recordingState',
+      () async {
+        final tokenStore = _InMemoryAuthTokenStore(accessToken: 'jwt-sync-1');
+        final store = CallingLocalStore(useSecureStorage: false);
+        final installId = await store
+            .acknowledgeCompanyCallLoggingAndEnsureInstallationId();
+
+        // Registered at 2026-12-12T10:00:00+05:30 (04:30:00Z).
+        final registeredAtUtc = DateTime.utc(2026, 12, 12, 4, 30, 0);
+        final registration = CallingDeviceRegistration(
+          deviceId: 'dev-sync-1',
+          registeredAt: registeredAtUtc,
+          installationId: installId,
+          employeeId: 'emp-sync',
+        );
+        await store.saveDeviceRegistration(registration);
+
+        final capturedPayloads = <Map<String, dynamic>>[];
+        final mockClient = MockClient((request) async {
+          if (request.method == 'POST' &&
+              request.url.path.endsWith(
+                '/mobile/calling/devices/dev-sync-1/calls',
+              )) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final events = (body['events'] as List)
+                .cast<Map<String, dynamic>>();
+            capturedPayloads.addAll(events);
+            return http.Response(
+              jsonEncode({
+                'records': [
+                  for (var i = 0; i < events.length; i++)
+                    {
+                      'externalId': events[i]['externalId'],
+                      'id': 'srv-call-$i',
+                      'revision': events[i]['revision'],
+                    },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('Unexpected', 500);
+        });
+
+        final repo = CallingDeviceRepository(
+          apiClient: ApiClient(
+            httpClient: mockClient,
+            tokenStore: tokenStore,
+            baseUrl: 'https://crm.truerootrealty.com/api',
+          ),
+          tokenStore: tokenStore,
+        );
+        final provider = CallingProvider(
+          localStore: store,
+          repository: repo,
+          permissionService: PermissionOnboardingService(
+            callingLocalStore: store,
+            isAndroidPlatform: () => false,
+          ),
+          isAndroidPlatform: () => false,
+        );
+        await provider.initializeForEmployee('emp-sync');
+
+        // A dialer offer alone must NEVER create or sync a call.
+        provider.registerCrmManualCallAttempt(
+          '+91 98765 43210',
+          initiatedAt: DateTime.utc(2026, 12, 12, 4, 30, 30),
+        );
+        provider.registerCrmManualCallAttempt(
+          '+91 90000 00000',
+          initiatedAt: DateTime.utc(2026, 12, 12, 4, 30, 40),
+        );
+        expect(
+          await store.getPendingEvents(registration.partitionKey),
+          isEmpty,
+        );
+        expect(capturedPayloads, isEmpty);
+
+        // Ingest:
+        // 1) Pre-registration call (must be ignored)
+        // 2) Exact registeredAt timestamp call (must be ignored: strictly after)
+        // 3) CRM-initiated outgoing call (origin=CRM_MANUAL, simSlot=0, +05:30, duration=0)
+        // 4) Native outgoing call with withheld number and unknown duration (origin=UNKNOWN, phoneNumber=null, durationSeconds=null)
+        // 5) Incoming call with recordingSupported=true (recordingState=PENDING_UPLOAD)
+        await provider.ingestCapturedCalls([
+          NativeCapturedCall(
+            nativeCallId: 'old-1',
+            direction: CallDirection.outgoing,
+            startedAt: DateTime.utc(2026, 12, 12, 4, 29, 59),
+            phoneNumber: '+919876543210',
+            durationSeconds: 15,
+          ),
+          NativeCapturedCall(
+            nativeCallId: 'boundary-2',
+            direction: CallDirection.incoming,
+            startedAt: registeredAtUtc,
+            phoneNumber: '+919876543210',
+            durationSeconds: 10,
+          ),
+          NativeCapturedCall(
+            nativeCallId: 'call-3',
+            direction: CallDirection.outgoing,
+            startedAt: DateTime.utc(2026, 12, 12, 4, 31, 0), // 10:01:00+05:30
+            timeZoneOffsetMinutes: 330,
+            phoneNumber: '+919876543210',
+            simSlot: 0,
+            connectionState: 'UNANSWERED',
+            durationSeconds: 0,
+            recordingSupported: false,
+          ),
+          NativeCapturedCall(
+            nativeCallId: 'call-4',
+            direction: CallDirection.outgoing,
+            startedAt: DateTime.utc(2026, 12, 12, 4, 32, 0),
+            timeZoneOffsetMinutes: 330,
+            phoneNumber: 'Private number',
+            simSlot: 1,
+            connectionState: 'UNKNOWN',
+            durationSeconds: null,
+            recordingSupported: false,
+          ),
+          NativeCapturedCall(
+            nativeCallId: 'call-5',
+            direction: CallDirection.incoming,
+            startedAt: DateTime.utc(2026, 12, 12, 4, 33, 0),
+            timeZoneOffsetMinutes: 330,
+            phoneNumber: '+919811122233',
+            simSlot: 0,
+            connectionState: 'CONNECTED',
+            durationSeconds: 75,
+            recordingSupported: true,
+          ),
+        ]);
+
+        expect(capturedPayloads, hasLength(3));
+
+        final crmCall = capturedPayloads[0];
+        expect(crmCall['externalId'], isNotEmpty);
+        expect(crmCall['revision'], 1);
+        expect(crmCall['direction'], 'OUTGOING');
+        expect(crmCall['simSlot'], 0);
+        expect(crmCall['connectionState'], 'UNANSWERED');
+        expect(crmCall['startedAt'], '2026-12-12T10:01:00+05:30');
+        expect(crmCall['durationSeconds'], 0);
+        expect(crmCall['origin'], 'CRM_MANUAL');
+        expect(crmCall['recordingState'], 'UNSUPPORTED');
+        expect(crmCall['phoneNumber'], '+919876543210');
+
+        final nativeWithheldCall = capturedPayloads[1];
+        expect(nativeWithheldCall['direction'], 'OUTGOING');
+        expect(nativeWithheldCall['phoneNumber'], isNull);
+        expect(nativeWithheldCall['durationSeconds'], isNull);
+        expect(nativeWithheldCall['origin'], 'UNKNOWN');
+        expect(nativeWithheldCall['simSlot'], 1);
+        expect(nativeWithheldCall['recordingState'], 'UNSUPPORTED');
+
+        final incomingCall = capturedPayloads[2];
+        expect(incomingCall['direction'], 'INCOMING');
+        expect(incomingCall['origin'], 'UNKNOWN');
+        expect(incomingCall['recordingState'], 'PENDING_UPLOAD');
+        expect(incomingCall['durationSeconds'], 75);
+
+        // Verify local records have serverId & syncedRevision persisted.
+        final stored = await store.getAllPartitionRecords(
+          registration.partitionKey,
+        );
+        expect(stored, hasLength(3));
+        expect(stored.every((r) => !r.needsSync && r.serverId != null), isTrue);
+      },
+    );
+
+    test(
+      'retries with identical externalId and revision when response is lost, increments revision on metadata correction, and chunks batches at 100 events',
+      () async {
+        final tokenStore = _InMemoryAuthTokenStore(accessToken: 'jwt-batch');
+        final store = CallingLocalStore(useSecureStorage: false);
+        final installId = await store
+            .acknowledgeCompanyCallLoggingAndEnsureInstallationId();
+
+        final registration = CallingDeviceRegistration(
+          deviceId: 'dev-batch-1',
+          registeredAt: DateTime.utc(2026, 12, 12, 4, 0, 0),
+          installationId: installId,
+          employeeId: 'emp-batch',
+        );
+        await store.saveDeviceRegistration(registration);
+
+        final batchSizes = <int>[];
+        final seenAttempts = <Map<String, dynamic>>[];
+        var failFirstBatchCall = true;
+
+        final mockClient = MockClient((request) async {
+          if (request.method == 'POST' &&
+              request.url.path.endsWith(
+                '/mobile/calling/devices/dev-batch-1/calls',
+              )) {
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            final events = (body['events'] as List)
+                .cast<Map<String, dynamic>>();
+            batchSizes.add(events.length);
+            seenAttempts.addAll(events);
+
+            if (failFirstBatchCall) {
+              failFirstBatchCall = false;
+              // Simulate lost response / transient 503.
+              return http.Response(jsonEncode({'message': 'Timeout'}), 503);
+            }
+
+            return http.Response(
+              jsonEncode({
+                'records': [
+                  for (final e in events)
+                    {
+                      'externalId': e['externalId'],
+                      'id': 'srv-${e['externalId']}',
+                      'revision': e['revision'],
+                    },
+                ],
+              }),
+              200,
+            );
+          }
+          return http.Response('Unexpected', 500);
+        });
+
+        final repo = CallingDeviceRepository(
+          apiClient: ApiClient(
+            httpClient: mockClient,
+            tokenStore: tokenStore,
+            baseUrl: 'https://crm.truerootrealty.com/api',
+          ),
+          tokenStore: tokenStore,
+        );
+        final provider = CallingProvider(
+          localStore: store,
+          repository: repo,
+          permissionService: PermissionOnboardingService(
+            callingLocalStore: store,
+            isAndroidPlatform: () => false,
+          ),
+          isAndroidPlatform: () => false,
+        );
+        await provider.initializeForEmployee('emp-batch');
+
+        // Persist 1 call locally first; simulate failed first sync -> verify
+        // retry uses the exact same externalId and revision (1).
+        await expectLater(
+          () => provider.ingestCapturedCalls([
+            NativeCapturedCall(
+              nativeCallId: 'call-idemp-1',
+              direction: CallDirection.incoming,
+              startedAt: DateTime.utc(2026, 12, 12, 4, 10, 0),
+              timeZoneOffsetMinutes: 330,
+              phoneNumber: '+919988776655',
+              simSlot: 0,
+              connectionState: 'CONNECTED',
+              durationSeconds: 32,
+              recordingSupported: true,
+            ),
+          ]),
+          throwsA(isA<ApiException>()),
+        );
+
+        final afterFailure = await store.getAllPartitionRecords(
+          registration.partitionKey,
+        );
+        expect(afterFailure, hasLength(1));
+        final stableExternalId = afterFailure.first.externalId;
+        expect(afterFailure.first.revision, 1);
+        expect(afterFailure.first.needsSync, isTrue);
+
+        // Retry after lost response -> same externalId & revision 1.
+        await provider.flushPendingSync();
+        expect(seenAttempts, hasLength(2));
+        expect(seenAttempts[0]['externalId'], stableExternalId);
+        expect(seenAttempts[0]['revision'], 1);
+        expect(seenAttempts[1]['externalId'], stableExternalId);
+        expect(seenAttempts[1]['revision'], 1);
+
+        // Correct metadata later -> revision increments to 2 locally BEFORE sync.
+        await provider.updateCallMetadataAndSync(
+          externalId: stableExternalId,
+          durationSeconds: 35,
+          recordingState: CallRecordingState.uploaded,
+        );
+        expect(seenAttempts, hasLength(3));
+        expect(seenAttempts[2]['externalId'], stableExternalId);
+        expect(seenAttempts[2]['revision'], 2);
+        expect(seenAttempts[2]['durationSeconds'], 35);
+        expect(seenAttempts[2]['recordingState'], 'UPLOADED');
+
+        final afterCorrection = await store.getAllPartitionRecords(
+          registration.partitionKey,
+        );
+        expect(afterCorrection.first.revision, 2);
+        expect(afterCorrection.first.syncedRevision, 2);
+        expect(afterCorrection.first.serverId, 'srv-$stableExternalId');
+        expect(afterCorrection.first.needsSync, isFalse);
+
+        // Batch chunking: enqueue 105 new calls -> must send 2 requests of 100 and 5.
+        batchSizes.clear();
+        final bulkCalls = [
+          for (var i = 0; i < 105; i++)
+            NativeCapturedCall(
+              nativeCallId: 'bulk-$i',
+              direction: CallDirection.outgoing,
+              startedAt: DateTime.utc(2026, 12, 12, 5, 0, 0).add(
+                Duration(seconds: i + 1),
+              ),
+              phoneNumber: '+919000000${i.toString().padLeft(3, '0')}',
+              simSlot: 0,
+              connectionState: 'CONNECTED',
+              durationSeconds: 10 + i,
+            ),
+        ];
+        final bulkResult = await provider.ingestCapturedCalls(bulkCalls);
+        expect(batchSizes, equals([100, 5]));
+        expect(bulkResult?.uploadedCount, 105);
+        expect(bulkResult?.remainingCount, 0);
+      },
+    );
+  });
 }
+
