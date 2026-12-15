@@ -4,20 +4,28 @@ import 'package:trueroot_attendance/data/models/auth_models.dart';
 import 'package:trueroot_attendance/data/repositories/auth_repository.dart';
 import 'package:trueroot_attendance/data/repositories/notification_repository.dart';
 import 'package:trueroot_attendance/provider/api_provider_base.dart';
+import 'package:trueroot_attendance/provider/calling_provider.dart';
 import 'package:trueroot_attendance/services/auto_logout_service.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
 import 'package:trueroot_attendance/services/push_notification_service.dart';
 
 enum UserRole { owner, telecaller, fieldExecutive, backendExe, hr }
 
+typedef BeforeLogoutHandoffCallback =
+    Future<CallingLogoutHandoffResult> Function(String? employeeId);
+
 class AuthProvider extends ApiProviderBase {
-  AuthProvider({AuthRepository? repository})
-    : _repository = repository ?? AuthRepository();
+  AuthProvider({
+    AuthRepository? repository,
+    this.beforeLogoutHandoff,
+  }) : _repository = repository ?? AuthRepository();
 
   final AuthRepository _repository;
+  BeforeLogoutHandoffCallback? beforeLogoutHandoff;
   UserRole _role = UserRole.telecaller;
   AuthSession? _session;
   String? _loginValidationError;
+  String? _logoutError;
   String? _autoLogoutNotice;
   OtpChallenge? _otpChallenge;
   LoginRequest? _pendingLoginRequest;
@@ -28,7 +36,12 @@ class AuthProvider extends ApiProviderBase {
   bool get isAuthenticated => _session?.hasTokens ?? false;
   bool get requiresOtp => _otpChallenge != null;
   String? get loginError => _loginValidationError ?? error;
+  String? get logoutError => _logoutError ?? error;
   String? get autoLogoutNotice => _autoLogoutNotice;
+
+  void setBeforeLogoutHandoff(BeforeLogoutHandoffCallback? callback) {
+    beforeLogoutHandoff = callback;
+  }
 
   void clearAutoLogoutNotice() {
     if (_autoLogoutNotice == null) return;
@@ -342,12 +355,28 @@ class AuthProvider extends ApiProviderBase {
 
   Future<void> performAutoLogoutAtCutoff() async {
     if (!isAuthenticated) return;
+    if (beforeLogoutHandoff != null) {
+      try {
+        await beforeLogoutHandoff!(currentEmployeeId);
+      } catch (_) {}
+    }
     _autoLogoutNotice =
         'Daily automatic logout triggered at 7:30 PM IST. Please sign in again.';
     await clearSession();
   }
 
-  Future<ApiResponse<dynamic>?> logout() async {
+  Future<ApiResponse<dynamic>?> logout({bool force = false}) async {
+    _logoutError = null;
+    if (isAuthenticated && beforeLogoutHandoff != null) {
+      final handoff = await beforeLogoutHandoff!(currentEmployeeId);
+      if (!handoff.succeeded && !force) {
+        _logoutError =
+            handoff.errorMessage ??
+            'Unable to finish call sync and release this device before logout.';
+        notifyListeners();
+        return null;
+      }
+    }
     await _unregisterPushToken();
     final response = await runApiRequest(_repository.logout);
     _session = null;
@@ -451,11 +480,15 @@ class AuthProvider extends ApiProviderBase {
     }
   }
 
-  Future<void> _unregisterPushToken() {
-    return PushNotificationService.instance.unregisterToken(
-      unregisterToken: (token) async {
-        await NotificationRepository().unregisterDeviceToken(token);
-      },
-    );
+  Future<void> _unregisterPushToken() async {
+    try {
+      await PushNotificationService.instance.unregisterToken(
+        unregisterToken: (token) async {
+          await NotificationRepository().unregisterDeviceToken(token);
+        },
+      );
+    } catch (_) {
+      // Ignore if Firebase/push notifications are unavailable in this runtime.
+    }
   }
 }

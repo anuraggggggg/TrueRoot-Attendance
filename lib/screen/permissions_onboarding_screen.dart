@@ -2,8 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
 import 'package:trueroot_attendance/core/theme/app_colors.dart';
 import 'package:trueroot_attendance/core/theme/app_theme.dart';
+import 'package:trueroot_attendance/provider/calling_provider.dart';
+import 'package:trueroot_attendance/router/app_router.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 
 class PermissionsOnboardingScreen extends StatefulWidget {
@@ -50,14 +53,34 @@ class _PermissionsOnboardingScreenState
 
   Future<void> _grantPermissions() async {
     setState(() => _requesting = true);
-    final summary = await PermissionOnboardingService.instance
+    final callingProvider = context.read<CallingProvider>();
+
+    if (!callingProvider.noticeAcknowledged) {
+      await Navigator.of(context).pushNamed(AppRouter.callingNotice);
+      if (!mounted) return;
+    }
+
+    var summary = await PermissionOnboardingService.instance
         .requestAllRequired();
     if (!mounted) return;
+
+    if (callingProvider.noticeAcknowledged) {
+      await callingProvider.requestPhoneAndCallLogPermissions();
+      if (!mounted) return;
+      if (!callingProvider.isRegisteredForCurrentEmployee &&
+          !callingProvider.needsOwnershipHandoff) {
+        await callingProvider.registerDevice();
+      }
+      summary = await PermissionOnboardingService.instance.checkAll();
+      if (!mounted) return;
+    }
+
     setState(() {
       _summary = summary;
       _requesting = false;
     });
-    if (summary.allGranted) {
+    if (summary.allGranted &&
+        (!callingProvider.isAndroid || summary.phoneGranted)) {
       _finish();
     }
   }
@@ -136,6 +159,14 @@ class _PermissionsOnboardingScreenState
                       title: 'Notifications',
                       reason: 'Delivers shift reminders, leave approval updates, holiday notices, and payslip alerts.',
                       status: summary?.notification,
+                    ),
+                    SizedBox(height: 12.h),
+                    _PermissionTile(
+                      icon: Icons.phone_in_talk_outlined,
+                      title: 'Phone & Call Logs',
+                      reason:
+                          'Required for Trueroot Realty company-phone call logging after acknowledging the mandatory call-logging notice.',
+                      status: summary?.phone,
                     ),
                     if (anyPermanentlyDenied) ...[
                       SizedBox(height: 16.h),

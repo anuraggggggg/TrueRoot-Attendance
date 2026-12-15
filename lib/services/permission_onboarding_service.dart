@@ -1,35 +1,58 @@
+import 'dart:io';
+
 import 'package:permission_handler/permission_handler.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
+import 'package:trueroot_attendance/data/local/calling_local_store.dart';
+
+typedef PhonePermissionRequester = Future<PermissionStatus> Function();
+typedef PhonePermissionStatusReader = Future<PermissionStatus> Function();
 
 class AppPermissionSummary {
   const AppPermissionSummary({
     required this.camera,
     required this.location,
     required this.notification,
+    this.phone,
   });
 
   final PermissionStatus camera;
   final PermissionStatus location;
   final PermissionStatus notification;
+  final PermissionStatus? phone;
 
   bool get allGranted =>
       camera.isGranted &&
       (location.isGranted || location.isLimited) &&
       (notification.isGranted || notification.isProvisional);
 
+  bool get phoneGranted => phone != null && phone!.isGranted;
+
   bool get anyPermanentlyDenied =>
       camera.isPermanentlyDenied ||
       location.isPermanentlyDenied ||
-      notification.isPermanentlyDenied;
+      notification.isPermanentlyDenied ||
+      (phone?.isPermanentlyDenied ?? false);
 }
 
-/// Coordinates the one-time initial permission setup for Camera, foreground
-/// Location (`locationWhenInUse`), and Notifications.
+/// Coordinates initial permission setup for Camera, foreground Location
+/// (`locationWhenInUse`), Notifications, and notice-gated Android phone/call-log
+/// permissions.
 class PermissionOnboardingService {
-  PermissionOnboardingService({AuthTokenStore? tokenStore})
-    : _tokenStore = tokenStore ?? AuthTokenStore();
+  PermissionOnboardingService({
+    AuthTokenStore? tokenStore,
+    CallingLocalStore? callingLocalStore,
+    this.phonePermissionRequester,
+    this.phonePermissionStatusReader,
+    bool Function()? isAndroidPlatform,
+  }) : _tokenStore = tokenStore ?? AuthTokenStore(),
+       _callingLocalStore = callingLocalStore ?? CallingLocalStore(),
+       _isAndroidPlatform = isAndroidPlatform ?? (() => Platform.isAndroid);
 
   final AuthTokenStore _tokenStore;
+  final CallingLocalStore _callingLocalStore;
+  final PhonePermissionRequester? phonePermissionRequester;
+  final PhonePermissionStatusReader? phonePermissionStatusReader;
+  final bool Function() _isAndroidPlatform;
 
   static final PermissionOnboardingService instance =
       PermissionOnboardingService();
@@ -39,16 +62,29 @@ class PermissionOnboardingService {
       Permission.camera.status,
       Permission.locationWhenInUse.status,
       Permission.notification.status,
+      checkPhoneAndCallLogPermission(),
     ]);
     return AppPermissionSummary(
       camera: results[0],
       location: results[1],
       notification: results[2],
+      phone: results[3],
     );
   }
 
+  Future<PermissionStatus> checkPhoneAndCallLogPermission() async {
+    if (phonePermissionStatusReader != null) {
+      return phonePermissionStatusReader!();
+    }
+    if (!_isAndroidPlatform()) {
+      return PermissionStatus.granted;
+    }
+    return Permission.phone.status;
+  }
+
   /// Requests Camera, foreground Location, and Notifications together in a
-  /// single onboarding pass (sequential OS dialogs on iOS/Android where needed).
+  /// single onboarding pass. Never requests Android phone/call-log permissions
+  /// here; those require explicit company-phone call-logging notice first.
   Future<AppPermissionSummary> requestAllRequired() async {
     final statuses = await <Permission>[
       Permission.camera,
@@ -66,7 +102,36 @@ class PermissionOnboardingService {
       notification:
           statuses[Permission.notification] ??
           await Permission.notification.status,
+      phone: await checkPhoneAndCallLogPermission(),
     );
+  }
+
+  /// Requests Android phone and call-log permissions (`Permission.phone`,
+  /// backed by `READ_PHONE_STATE` and `READ_CALL_LOG` in AndroidManifest).
+  ///
+  /// Throws [StateError] if the mandatory company-phone call-logging notice has
+  /// not yet been acknowledged and persisted with an installation UUID.
+  Future<PermissionStatus> requestPhoneAndCallLogPermissions({
+    CallingLocalStore? callingLocalStore,
+  }) async {
+    final store = callingLocalStore ?? _callingLocalStore;
+    final acknowledged = await store.isCompanyCallLoggingAcknowledged();
+    final installationId = await store.getInstallationId();
+    if (!acknowledged || installationId == null || installationId.isEmpty) {
+      throw StateError(
+        'Mandatory company-phone call-logging notice must be acknowledged '
+        'and an installation UUID persisted before requesting Android '
+        'phone/call-log permissions.',
+      );
+    }
+
+    if (phonePermissionRequester != null) {
+      return phonePermissionRequester!();
+    }
+    if (!_isAndroidPlatform()) {
+      return PermissionStatus.granted;
+    }
+    return Permission.phone.request();
   }
 
   Future<bool> shouldShowOnboarding() async {

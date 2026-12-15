@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import 'package:trueroot_attendance/core/theme/app_colors.dart';
 import 'package:trueroot_attendance/data/models/user_profile_model.dart';
 import 'package:trueroot_attendance/provider/auth_provider.dart';
+import 'package:trueroot_attendance/provider/calling_provider.dart';
 import 'package:trueroot_attendance/provider/employee_provider.dart';
 import 'package:trueroot_attendance/router/app_router.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
@@ -134,6 +135,8 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                   const SizedBox(height: 16),
                   if (_deviceIdentity != null)
                     _DeviceRegistrationCard(identity: _deviceIdentity!),
+                  const SizedBox(height: 16),
+                  const _CallingDeviceStatusCard(),
                   const SizedBox(height: 16),
                   if (_permissions != null)
                     _PermissionsStatusCard(
@@ -391,6 +394,150 @@ class _DeviceRegistrationCard extends StatelessWidget {
               color: AppColors.textSecondary,
             ),
           ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CallingDeviceStatusCard extends StatelessWidget {
+  const _CallingDeviceStatusCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final callingProvider = context.watch<CallingProvider>();
+    final registration = callingProvider.activeRegistration;
+    final conflict = callingProvider.ownershipConflict;
+
+    final String statusText;
+    final Color statusColor;
+    if (conflict != null) {
+      statusText = 'Handoff Required';
+      statusColor = AppColors.secondaryOrange;
+    } else if (registration != null) {
+      statusText = 'Registered';
+      statusColor = AppColors.success;
+    } else if (!callingProvider.noticeAcknowledged) {
+      statusText = 'Notice Required';
+      statusColor = AppColors.secondaryOrange;
+    } else {
+      statusText = 'Not Registered';
+      statusColor = AppColors.textSecondary;
+    }
+
+    return _Card(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.phone_in_talk_outlined,
+                color: AppColors.primaryBlue,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'CRM Calling Integration',
+                  style: GoogleFonts.inter(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: AppColors.textPrimary,
+                  ),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: statusColor.withValues(alpha: .12),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  statusText,
+                  style: GoogleFonts.inter(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: statusColor,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (registration != null) ...[
+            Text(
+              'Calling Device ID: ${registration.deviceId}',
+              style: GoogleFonts.inter(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: AppColors.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Registered At: ${registration.registeredAt.toLocal()}',
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Pending Sync Events: ${callingProvider.pendingEventCount}',
+              style: GoogleFonts.inter(
+                fontSize: 11.5,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ] else if (conflict != null) ...[
+            Text(
+              conflict.message,
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () => Navigator.of(
+                  context,
+                ).pushNamed(AppRouter.callingDeviceHandoff),
+                child: const Text('Resolve Handoff'),
+              ),
+            ),
+          ] else ...[
+            Text(
+              callingProvider.noticeAcknowledged
+                  ? 'Installation ID ready. Complete device registration to enable CRM call sync.'
+                  : 'Acknowledge the mandatory company-phone call-logging notice to enable CRM call sync.',
+              style: GoogleFonts.inter(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(
+                onPressed: () async {
+                  if (!callingProvider.noticeAcknowledged) {
+                    await Navigator.of(
+                      context,
+                    ).pushNamed(AppRouter.callingNotice);
+                  } else {
+                    await callingProvider.registerDevice();
+                  }
+                },
+                child: Text(
+                  callingProvider.noticeAcknowledged
+                      ? 'Register Device'
+                      : 'Review Notice',
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );

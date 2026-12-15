@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:trueroot_attendance/screen/attendance_home_shell.dart';
+import 'package:trueroot_attendance/screen/calling_device_handoff_screen.dart';
+import 'package:trueroot_attendance/screen/company_call_logging_notice_screen.dart';
 import 'package:trueroot_attendance/screen/forgot_password_screen.dart';
 import 'package:trueroot_attendance/screen/leaves_holidays_payslips_screen.dart';
 import 'package:trueroot_attendance/screen/login_screen.dart';
@@ -14,6 +16,8 @@ class AppRouter {
   static const String forgotPassword = '/forgot-password';
   static const String otpVerification = '/otp-verification';
   static const String permissionsSetup = '/permissions-setup';
+  static const String callingNotice = '/calling-notice';
+  static const String callingDeviceHandoff = '/calling-device-handoff';
   static const String dashboard = '/dashboard';
   static const String leaves = '/my-leave';
   static const String holidays = '/holidays';
@@ -34,6 +38,14 @@ class AppRouter {
       case permissionsSetup:
         return MaterialPageRoute(
           builder: (_) => const PermissionsOnboardingScreen(),
+        );
+      case callingNotice:
+        return MaterialPageRoute(
+          builder: (_) => const CompanyCallLoggingNoticeScreen(),
+        );
+      case callingDeviceHandoff:
+        return MaterialPageRoute(
+          builder: (_) => const CallingDeviceHandoffScreen(),
         );
       case dashboard:
         return MaterialPageRoute(builder: (_) => const AttendanceHomeShell());

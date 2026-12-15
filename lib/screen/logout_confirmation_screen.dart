@@ -49,8 +49,61 @@ class LogoutConfirmationScreen extends StatelessWidget {
   }
 }
 
-class _LogoutCard extends StatelessWidget {
+class _LogoutCard extends StatefulWidget {
   const _LogoutCard();
+
+  @override
+  State<_LogoutCard> createState() => _LogoutCardState();
+}
+
+class _LogoutCardState extends State<_LogoutCard> {
+  bool _loggingOut = false;
+
+  Future<void> _performLogout({bool force = false}) async {
+    if (_loggingOut) return;
+    setState(() => _loggingOut = true);
+    final auth = context.read<AuthProvider>();
+    await auth.logout(force: force);
+    if (!mounted) return;
+    setState(() => _loggingOut = false);
+
+    if (!auth.isAuthenticated) {
+      Navigator.of(
+        context,
+      ).pushNamedAndRemoveUntil(AppRouter.login, (_) => false);
+      return;
+    }
+
+    final errorMessage =
+        auth.logoutError ??
+        'Unable to flush call sync and release this device before logout.';
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Calling Handoff Incomplete'),
+        content: Text(errorMessage),
+        actions: [
+          TextButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              _performLogout(force: true);
+            },
+            child: const Text(
+              'Logout Anyway',
+              style: TextStyle(color: AppColors.error),
+            ),
+          ),
+          ElevatedButton(
+            onPressed: () {
+              Navigator.of(dialogContext).pop();
+              _performLogout();
+            },
+            child: const Text('Retry'),
+          ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -113,7 +166,9 @@ class _LogoutCard extends StatelessWidget {
                 child: SizedBox(
                   height: 52,
                   child: OutlinedButton(
-                    onPressed: () => Navigator.of(context).maybePop(),
+                    onPressed: _loggingOut
+                        ? null
+                        : () => Navigator.of(context).maybePop(),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: AppColors.primaryBlue,
                       side: const BorderSide(color: AppColors.primaryBlue),
@@ -137,13 +192,7 @@ class _LogoutCard extends StatelessWidget {
                 child: SizedBox(
                   height: 52,
                   child: ElevatedButton(
-                    onPressed: () async {
-                      await context.read<AuthProvider>().logout();
-                      if (!context.mounted) return;
-                      Navigator.of(
-                        context,
-                      ).pushNamedAndRemoveUntil(AppRouter.login, (_) => false);
-                    },
+                    onPressed: _loggingOut ? null : () => _performLogout(),
                     style: AppTheme.ctaElevatedButtonStyle.copyWith(
                       shape: WidgetStatePropertyAll(
                         RoundedRectangleBorder(
@@ -151,24 +200,32 @@ class _LogoutCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    child: const Row(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      children: [
-                        Flexible(
-                          child: Text(
-                            'Logout',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w900,
+                    child: _loggingOut
+                        ? const SizedBox.square(
+                            dimension: 20,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: AppColors.white,
                             ),
+                          )
+                        : const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  'Logout',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                              ),
+                              SizedBox(width: 8),
+                              Icon(Icons.arrow_forward, size: 18),
+                            ],
                           ),
-                        ),
-                        SizedBox(width: 8),
-                        Icon(Icons.arrow_forward, size: 18),
-                      ],
-                    ),
                   ),
                 ),
               ),

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:device_info_plus/device_info_plus.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -48,44 +49,56 @@ class DeviceIdentityService {
 
   DeviceIdentity? _cached;
 
+  @visibleForTesting
+  void setTestIdentity(DeviceIdentity? identity) {
+    _cached = identity;
+  }
+
   Future<DeviceIdentity> getIdentity() async {
     if (_cached != null) return _cached!;
 
-    final packageInfo = await PackageInfo.fromPlatform();
+    var appVersion = '1.0.0';
+    try {
+      final packageInfo = await PackageInfo.fromPlatform();
+      if (packageInfo.version.trim().isNotEmpty) {
+        appVersion = packageInfo.version.trim();
+      }
+    } catch (_) {}
+
     final deviceInfo = DeviceInfoPlugin();
 
-    String platform;
-    String deviceName;
-    String deviceModel;
-    String osVersion;
+    var platform = Platform.operatingSystem.toUpperCase();
+    var deviceName = 'Mobile Device';
+    var deviceModel = 'Unknown';
+    var osVersion = Platform.operatingSystemVersion;
     String? hardwareId;
 
-    if (Platform.isAndroid) {
-      final android = await deviceInfo.androidInfo;
-      platform = 'ANDROID';
-      deviceName = '${android.manufacturer} ${android.model}'.trim();
-      deviceModel = android.model;
-      osVersion = 'Android ${android.version.release}';
-      final candidate = android.id.trim();
-      if (candidate.isNotEmpty) {
-        hardwareId = candidate;
+    try {
+      if (Platform.isAndroid) {
+        final android = await deviceInfo.androidInfo;
+        platform = 'ANDROID';
+        deviceName = '${android.manufacturer} ${android.model}'.trim();
+        deviceModel = android.model;
+        osVersion = 'Android ${android.version.release}';
+        final candidate = android.id.trim();
+        if (candidate.isNotEmpty) {
+          hardwareId = candidate;
+        }
+      } else if (Platform.isIOS) {
+        final ios = await deviceInfo.iosInfo;
+        platform = 'IOS';
+        deviceName = ios.name.trim().isNotEmpty ? ios.name.trim() : ios.model;
+        deviceModel = ios.utsname.machine;
+        osVersion = '${ios.systemName} ${ios.systemVersion}';
+        final candidate = ios.identifierForVendor?.trim();
+        if (candidate != null && candidate.isNotEmpty) {
+          hardwareId = candidate;
+        }
+      } else {
+        deviceName = Platform.localHostname;
+        deviceModel = Platform.operatingSystem;
       }
-    } else if (Platform.isIOS) {
-      final ios = await deviceInfo.iosInfo;
-      platform = 'IOS';
-      deviceName = ios.name.trim().isNotEmpty ? ios.name.trim() : ios.model;
-      deviceModel = ios.utsname.machine;
-      osVersion = '${ios.systemName} ${ios.systemVersion}';
-      final candidate = ios.identifierForVendor?.trim();
-      if (candidate != null && candidate.isNotEmpty) {
-        hardwareId = candidate;
-      }
-    } else {
-      platform = Platform.operatingSystem.toUpperCase();
-      deviceName = Platform.localHostname;
-      deviceModel = Platform.operatingSystem;
-      osVersion = Platform.operatingSystemVersion;
-    }
+    } catch (_) {}
 
     final resolvedId = await _resolveOrPersistDeviceId(hardwareId);
     _cached = DeviceIdentity(
@@ -94,7 +107,7 @@ class DeviceIdentityService {
       deviceName: deviceName.isEmpty ? 'Mobile Device' : deviceName,
       deviceModel: deviceModel.isEmpty ? 'Unknown' : deviceModel,
       osVersion: osVersion,
-      appVersion: packageInfo.version,
+      appVersion: appVersion,
     );
     return _cached!;
   }

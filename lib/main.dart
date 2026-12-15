@@ -9,6 +9,7 @@ import 'package:trueroot_attendance/data/api/api_client.dart';
 import 'package:trueroot_attendance/firebase_options.dart';
 import 'package:trueroot_attendance/provider/attendance_provider.dart';
 import 'package:trueroot_attendance/provider/auth_provider.dart';
+import 'package:trueroot_attendance/provider/calling_provider.dart';
 import 'package:trueroot_attendance/provider/employee_provider.dart';
 import 'package:trueroot_attendance/provider/notification_provider.dart';
 import 'package:trueroot_attendance/provider/payroll_provider.dart';
@@ -79,7 +80,25 @@ class TrueRootAttendanceApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MultiProvider(
       providers: [
-        ChangeNotifierProvider(create: (_) => AuthProvider()),
+        ChangeNotifierProvider(create: (_) => CallingProvider()),
+        ChangeNotifierProxyProvider<CallingProvider, AuthProvider>(
+          create: (context) {
+            final callingProvider = context.read<CallingProvider>();
+            return AuthProvider(
+              beforeLogoutHandoff: (employeeId) => callingProvider
+                  .prepareLogoutHandoff(employeeIdOverride: employeeId),
+            );
+          },
+          update: (context, callingProvider, authProvider) {
+            final provider = authProvider ?? AuthProvider();
+            provider.setBeforeLogoutHandoff(
+              (employeeId) => callingProvider.prepareLogoutHandoff(
+                employeeIdOverride: employeeId,
+              ),
+            );
+            return provider;
+          },
+        ),
         ChangeNotifierProvider(create: (_) => EmployeeProvider()),
         ChangeNotifierProvider(create: (_) => AttendanceProvider()),
         ChangeNotifierProvider(create: (_) => PayrollProvider()),
@@ -171,6 +190,11 @@ class _SessionGateState extends State<_SessionGate> {
         } else {
           _registeredPushTokenForSession = false;
           _setNotificationNavigationReady(false);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              context.read<CallingProvider>().clearInMemorySession();
+            }
+          });
         }
         return AnimatedSwitcher(
           duration: const Duration(milliseconds: 350),
