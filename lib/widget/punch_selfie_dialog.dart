@@ -82,7 +82,7 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
             _isCameraLoading = false;
             _permissionDenied = true;
             _error =
-                'Camera permission is disabled. Open device Settings to allow Camera for selfie verification.';
+                'Camera permission is disabled. Open device Settings to allow Camera access.';
           });
         }
         return;
@@ -96,9 +96,9 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
       final selectedCamera =
           preferredCamera ??
           cameras.firstWhere(
-            (c) => c.lensDirection == CameraLensDirection.front,
+            (c) => c.lensDirection == CameraLensDirection.back,
             orElse: () => cameras.firstWhere(
-              (c) => c.lensDirection == CameraLensDirection.back,
+              (c) => c.lensDirection == CameraLensDirection.front,
               orElse: () => cameras.first,
             ),
           );
@@ -232,8 +232,8 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                       children: [
                         Text(
                           widget.isPunchOut
-                              ? 'Capture punch-out selfie'
-                              : 'Capture punch-in selfie',
+                              ? 'Capture punch-out photo'
+                              : 'Capture punch-in photo',
                           style: GoogleFonts.inter(
                             fontSize: 21.sp,
                             fontWeight: FontWeight.w800,
@@ -298,23 +298,6 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                                       color: AppColors.whiteMuted,
                                     ),
                             ),
-                          if (_preview == null &&
-                              (_cameraController?.value.isInitialized ?? false))
-                            Center(
-                              child: Container(
-                                width: constraints.maxWidth < 720 ? 190.w : 260,
-                                height: constraints.maxWidth < 720
-                                    ? 230.h
-                                    : 320,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(120.r),
-                                  border: Border.all(
-                                    color: AppColors.white,
-                                    width: 2,
-                                  ),
-                                ),
-                              ),
-                            ),
                           if (_preview == null && _cameras.length > 1)
                             Positioned(
                               top: 12.h,
@@ -358,24 +341,26 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                                 ),
                               ),
                             ),
-                          Positioned(
-                            left: 12.w,
-                            right: 12.w,
-                            bottom: 14.h,
-                            child: Text(
-                              _preview == null
-                                  ? 'Align your face inside the frame'
-                                  : 'Review your selfie before confirming',
-                              textAlign: TextAlign.center,
-                              style: GoogleFonts.inter(
-                                color: AppColors.white,
-                                fontWeight: FontWeight.w600,
-                                shadows: const [
-                                  Shadow(color: AppColors.black, blurRadius: 5),
-                                ],
+                          if (_preview != null)
+                            Positioned(
+                              left: 12.w,
+                              right: 12.w,
+                              bottom: 14.h,
+                              child: Text(
+                                'Review your photo before confirming',
+                                textAlign: TextAlign.center,
+                                style: GoogleFonts.inter(
+                                  color: AppColors.white,
+                                  fontWeight: FontWeight.w600,
+                                  shadows: const [
+                                    Shadow(
+                                      color: AppColors.black,
+                                      blurRadius: 5,
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
                         ],
                       ),
                     );
@@ -385,9 +370,9 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                       children: [
                         const _SelfieTip(
                           icon: Icons.camera_alt_outlined,
-                          title: 'Capture a clear selfie',
+                          title: 'Capture a clear photo',
                           description:
-                              'Use the front or back camera in a well-lit area and keep your face centred.',
+                              'Use the back or front camera in a well-lit area to capture the property clearly.',
                         ),
                         if (_error != null) ...[
                           SizedBox(height: 12.h),
@@ -454,8 +439,8 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                               : const Icon(Icons.camera_alt_outlined),
                           label: Text(
                             _preview == null
-                                ? 'Capture selfie'
-                                : 'Retake selfie',
+                                ? 'Capture photo'
+                                : 'Retake photo',
                           ),
                         ),
                         SizedBox(height: 10.h),
@@ -475,8 +460,8 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                           icon: const Icon(Icons.verified_outlined),
                           label: Text(
                             widget.isPunchOut
-                                ? 'Confirm punch-out selfie'
-                                : 'Confirm punch-in selfie',
+                                ? 'Confirm punch-out photo'
+                                : 'Confirm punch-in photo',
                           ),
                         ),
                         SizedBox(height: 10.h),
@@ -570,10 +555,7 @@ class _SelfieTip extends StatelessWidget {
 }
 
 class _SelfieError extends StatelessWidget {
-  const _SelfieError({
-    required this.message,
-    this.showOpenSettings = false,
-  });
+  const _SelfieError({required this.message, this.showOpenSettings = false});
 
   final String message;
   final bool showOpenSettings;
