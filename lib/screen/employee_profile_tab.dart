@@ -491,8 +491,9 @@ class _CallingDeviceStatusCard extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 8),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.end,
+            Wrap(
+              alignment: WrapAlignment.end,
+              spacing: 4,
               children: [
                 if (callingProvider.needsPostCallWorkflow)
                   TextButton(
@@ -503,16 +504,30 @@ class _CallingDeviceStatusCard extends StatelessWidget {
                       'Pending (${callingProvider.pendingPostCallItems.length})',
                     ),
                   ),
+                if (callingProvider.canSyncCalls)
+                  TextButton(
+                    onPressed: callingProvider.isBusy
+                        ? null
+                        : () => callingProvider.captureCallLogsAndSync(),
+                    child: const Text('Sync Now'),
+                  ),
                 TextButton(
                   onPressed: () =>
                       Navigator.of(context).pushNamed(AppRouter.autoDialer),
                   child: const Text('Auto-Dialer'),
                 ),
-                TextButton(
-                  onPressed: () =>
-                      Navigator.of(context).pushNamed(AppRouter.callingHistory),
-                  child: const Text('Call History'),
-                ),
+                if (callingProvider.canViewCallHistory)
+                  TextButton(
+                    onPressed: () =>
+                        Navigator.of(context).pushNamed(AppRouter.callingHistory),
+                    child: const Text('Call History'),
+                  ),
+                if (callingProvider.canViewCallPerformance)
+                  TextButton(
+                    onPressed: () => Navigator.of(context)
+                        .pushNamed(AppRouter.callingPerformance),
+                    child: const Text('Performance'),
+                  ),
               ],
             ),
           ] else if (conflict != null) ...[

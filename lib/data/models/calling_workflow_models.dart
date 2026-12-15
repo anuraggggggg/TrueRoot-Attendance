@@ -1,3 +1,4 @@
+import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 
 enum CallMatchStatus {
@@ -137,12 +138,14 @@ class CallingMasterConfig {
     this.postCallUpdateMandatory = false,
     this.allowExplicitSkip = true,
     this.statuses = const <CallingMasterStatusOption>[],
+    this.permissions,
     this.fetchedAt,
   });
 
   final bool postCallUpdateMandatory;
   final bool allowExplicitSkip;
   final List<CallingMasterStatusOption> statuses;
+  final CallingPermissions? permissions;
   final DateTime? fetchedAt;
 
   Map<String, dynamic> toJson() {
@@ -176,11 +179,13 @@ class CallingMasterConfig {
         : const <CallingMasterStatusOption>[];
 
     final allowSkipRaw = json['allowExplicitSkip'] ?? json['allowSkip'];
+    final parsedPermissions = CallingPermissions.fromPayload(json);
 
     return CallingMasterConfig(
       postCallUpdateMandatory: json['postCallUpdateMandatory'] == true,
       allowExplicitSkip: allowSkipRaw != false,
       statuses: statuses,
+      permissions: parsedPermissions.hasExplicitSource ? parsedPermissions : null,
       fetchedAt: DateTime.tryParse(
         json['fetchedAt']?.toString() ?? '',
       )?.toUtc(),
@@ -198,10 +203,15 @@ class CallingMasterConfig {
         : root;
 
     final parsed = CallingMasterConfig.fromJson(data);
+    final rootPermissions = CallingPermissions.fromPayload(root);
+    final mergedPermissions = rootPermissions.hasExplicitSource
+        ? (parsed.permissions?.merge(rootPermissions) ?? rootPermissions)
+        : parsed.permissions;
     return CallingMasterConfig(
       postCallUpdateMandatory: parsed.postCallUpdateMandatory,
       allowExplicitSkip: parsed.allowExplicitSkip,
       statuses: parsed.statuses,
+      permissions: mergedPermissions,
       fetchedAt: parsed.fetchedAt ?? DateTime.now().toUtc(),
     );
   }

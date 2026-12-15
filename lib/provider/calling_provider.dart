@@ -6,6 +6,7 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/calling_local_store.dart';
 import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
+import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 import 'package:trueroot_attendance/data/repositories/calling_device_repository.dart';
@@ -100,6 +101,19 @@ class CallingProvider extends ChangeNotifier {
   CallingDialerOffer? _activeDialerOffer;
   bool _autoDialerNeedsProgressReconciliation = false;
 
+  CallingPermissions _sessionPermissions = CallingPermissions.allDenied;
+  CallingHistoryFilter _historyFilter = const CallingHistoryFilter();
+  List<RemoteCallHistoryItem> _remoteCallHistory = const [];
+  int _remoteHistoryTotal = 0;
+  bool _remoteHistoryHasMore = false;
+  bool _isLoadingHistory = false;
+  String? _historyErrorMessage;
+
+  CallingPerformanceFilter _performanceFilter = const CallingPerformanceFilter();
+  CallingPerformanceMetrics? _performanceMetrics;
+  bool _isLoadingPerformance = false;
+  String? _performanceErrorMessage;
+
   CallingOnboardingStage get stage => _stage;
   bool get noticeAcknowledged => _noticeAcknowledged;
   String? get installationId => _installationId;
@@ -130,6 +144,29 @@ class CallingProvider extends ChangeNotifier {
       _activeDialerSession?.progress;
   bool get autoDialerNeedsProgressReconciliation =>
       _autoDialerNeedsProgressReconciliation;
+
+  CallingPermissions get permissions =>
+      _sessionPermissions.merge(_masterConfig.permissions);
+  bool get canSyncCalls => permissions.canSyncCalls;
+  bool get canViewCallHistory => permissions.canViewCallHistory;
+  bool get canViewCallPerformance => permissions.canViewCallPerformance;
+  bool get canPlayRecording => permissions.canPlayRecording;
+  bool get canDownloadRecording => permissions.canDownloadRecording;
+  bool get canDeleteRecording => permissions.canDeleteRecording;
+  bool get canCreateLead => permissions.canCreateLead;
+
+  CallingHistoryFilter get historyFilter => _historyFilter;
+  List<RemoteCallHistoryItem> get remoteCallHistory =>
+      List.unmodifiable(_remoteCallHistory);
+  int get remoteHistoryTotal => _remoteHistoryTotal;
+  bool get remoteHistoryHasMore => _remoteHistoryHasMore;
+  bool get isLoadingHistory => _isLoadingHistory;
+  String? get historyErrorMessage => _historyErrorMessage;
+
+  CallingPerformanceFilter get performanceFilter => _performanceFilter;
+  CallingPerformanceMetrics? get performanceMetrics => _performanceMetrics;
+  bool get isLoadingPerformance => _isLoadingPerformance;
+  String? get performanceErrorMessage => _performanceErrorMessage;
 
   bool get isAndroid => _isAndroidPlatform();
   bool get needsMandatoryNotice => !_noticeAcknowledged;
@@ -171,6 +208,13 @@ class CallingProvider extends ChangeNotifier {
       _activeDialerSession = null;
       _activeDialerOffer = null;
       _autoDialerNeedsProgressReconciliation = false;
+      _sessionPermissions = CallingPermissions.allDenied;
+      _remoteCallHistory = const [];
+      _remoteHistoryTotal = 0;
+      _remoteHistoryHasMore = false;
+      _historyErrorMessage = null;
+      _performanceMetrics = null;
+      _performanceErrorMessage = null;
       _stage = _noticeAcknowledged
           ? CallingOnboardingStage.uninitialized
           : CallingOnboardingStage.noticeRequired;
@@ -248,6 +292,11 @@ class CallingProvider extends ChangeNotifier {
       final fetched = await _repository.fetchConfig();
       _masterConfig = fetched;
       await _localStore.saveCallingConfig(employeeId, fetched);
+      if (canSyncCalls && isRegisteredForCurrentEmployee) {
+        unawaited(startNativeCallCapture());
+      } else if (!canSyncCalls) {
+        await stopNativeCallCapture();
+      }
     } catch (_) {}
 
     if (_masterConfig.postCallUpdateMandatory) {
@@ -259,6 +308,7 @@ class CallingProvider extends ChangeNotifier {
             postCallUpdateMandatory: _masterConfig.postCallUpdateMandatory,
             allowExplicitSkip: _masterConfig.allowExplicitSkip,
             statuses: pendingResponse.statuses,
+            permissions: _masterConfig.permissions,
             fetchedAt: _masterConfig.fetchedAt,
           );
           await _localStore.saveCallingConfig(employeeId, _masterConfig);
@@ -764,9 +814,199 @@ class CallingProvider extends ChangeNotifier {
     return msg.contains('ineligible') || msg.contains('eligibility');
   }
 
+  /// Updates calling/lead RBAC permissions parsed from the authenticated session
+  /// or an explicit [CallingPermissions] object.
+  void updateSessionPermissions({
+    Map<String, dynamic>? user,
+    Object? rawSession,
+    CallingPermissions? explicitPermissions,
+  }) {
+    final parsed =
+        explicitPermissions ??
+        CallingPermissions.fromPayload({
+          if (rawSession is Map) ...Map<String, dynamic>.from(rawSession),
+          'user': ?user,
+        });
+    _sessionPermissions = parsed;
+    if (canSyncCalls && isRegisteredForCurrentEmployee) {
+      unawaited(startNativeCallCapture());
+    } else if (!canSyncCalls) {
+      unawaited(stopNativeCallCapture());
+    }
+    notifyListeners();
+  }
+
+  /// Fetches server call history via `GET /calling/history` when permitted by
+  /// `calling_history` page permission. All date-only filters are sent in IST.
+  Future<CallingHistoryResponse?> fetchServerCallHistory({
+    CallingHistoryFilter? filter,
+    bool append = false,
+  }) async {
+    if (!canViewCallHistory) {
+      _historyErrorMessage = 'Missing calling_history page permission.';
+      _remoteCallHistory = const [];
+      _remoteHistoryTotal = 0;
+      _remoteHistoryHasMore = false;
+      notifyListeners();
+      return null;
+    }
+
+    final nextFilter = filter ?? _historyFilter;
+    _historyFilter = nextFilter;
+    _isLoadingHistory = true;
+    _historyErrorMessage = null;
+    notifyListeners();
+
+    try {
+      final response = await _repository.fetchCallHistory(filter: nextFilter);
+      if (append && nextFilter.page > 1) {
+        _remoteCallHistory = [..._remoteCallHistory, ...response.items];
+      } else {
+        _remoteCallHistory = response.items;
+      }
+      _remoteHistoryTotal = response.total;
+      _remoteHistoryHasMore = response.hasMore;
+      return response;
+    } on ApiException catch (error) {
+      _historyErrorMessage = error.message;
+      return null;
+    } catch (error) {
+      _historyErrorMessage = 'Failed to load call history: $error';
+      return null;
+    } finally {
+      _isLoadingHistory = false;
+      notifyListeners();
+    }
+  }
+
+  /// Fetches hierarchy-scoped metrics via `GET /calling/performance` when
+  /// permitted by `calling_performance` page permission. Date-only filters are
+  /// formatted strictly in IST (`+05:30`).
+  Future<CallingPerformanceMetrics?> fetchCallingPerformance({
+    CallingPerformanceFilter? filter,
+  }) async {
+    if (!canViewCallPerformance) {
+      _performanceErrorMessage = 'Missing calling_performance page permission.';
+      _performanceMetrics = null;
+      notifyListeners();
+      return null;
+    }
+
+    final nextFilter = filter ?? _performanceFilter;
+    _performanceFilter = nextFilter;
+    _isLoadingPerformance = true;
+    _performanceErrorMessage = null;
+    notifyListeners();
+
+    try {
+      final metrics = await _repository.fetchCallingPerformance(
+        filter: nextFilter,
+      );
+      _performanceMetrics = metrics;
+      return metrics;
+    } on ApiException catch (error) {
+      _performanceErrorMessage = error.message;
+      return null;
+    } catch (error) {
+      _performanceErrorMessage = 'Failed to load calling performance: $error';
+      return null;
+    } finally {
+      _isLoadingPerformance = false;
+      notifyListeners();
+    }
+  }
+
+  /// Resolves playback URL for a recorded call when `canPlayRecording` is true.
+  String? getPlayableRecordingUrl(RemoteCallHistoryItem item) {
+    if (!canPlayRecording || !item.hasRecording) return null;
+    return item.recordingUrl;
+  }
+
+  /// Resolves download URL for a recorded call when `canDownloadRecording` is true.
+  String? getDownloadableRecordingUrl(RemoteCallHistoryItem item) {
+    if (!canDownloadRecording || !item.hasRecording) return null;
+    return item.recordingUrl;
+  }
+
+  /// Deletes a call recording on the backend when `canDeleteRecording` is true.
+  Future<bool> deleteCallRecording({required String callId}) async {
+    if (!canDeleteRecording) {
+      _historyErrorMessage = 'Missing permission to delete call recordings.';
+      notifyListeners();
+      return false;
+    }
+    try {
+      await _repository.deleteCallRecording(callId: callId);
+      _remoteCallHistory = _remoteCallHistory
+          .map(
+            (item) => item.callId == callId
+                ? item.copyWith(
+                    clearRecordingUrl: true,
+                    recordingAvailable: false,
+                    recordingState: CallRecordingState.none,
+                  )
+                : item,
+          )
+          .toList(growable: false);
+      notifyListeners();
+      return true;
+    } on ApiException catch (error) {
+      _historyErrorMessage = error.message;
+      notifyListeners();
+      return false;
+    }
+  }
+
+  /// Explicit lead creation from an unknown contact in history, gated behind
+  /// the `leads` create permission (`canCreateLead`).
+  Future<Map<String, dynamic>?> createLeadFromUnknownCall({
+    required String phone,
+    required String name,
+    String? callId,
+    String? notes,
+  }) async {
+    if (!canCreateLead) {
+      _historyErrorMessage = 'Missing leads create permission.';
+      notifyListeners();
+      return null;
+    }
+
+    try {
+      final created = await _repository.createLeadFromUnknownCall(
+        phone: phone,
+        name: name,
+        callId: callId,
+        notes: notes,
+      );
+      final data = created['data'] is Map
+          ? Map<String, dynamic>.from(created['data'] as Map)
+          : created;
+      final createdLeadId =
+          (data['id'] ?? data['leadId'] ?? created['id'])?.toString();
+      if (callId != null &&
+          createdLeadId != null &&
+          createdLeadId.trim().isNotEmpty) {
+        _remoteCallHistory = _remoteCallHistory
+            .map(
+              (item) => item.callId == callId
+                  ? item.copyWith(leadId: createdLeadId, leadName: name.trim())
+                  : item,
+            )
+            .toList(growable: false);
+      }
+      notifyListeners();
+      return created;
+    } on ApiException catch (error) {
+      _historyErrorMessage = error.message;
+      notifyListeners();
+      return null;
+    }
+  }
+
   /// Starts listening to native Android call-state and call-log changes when
-  /// registered and permissions are granted.
+  /// registered, `calling_sync` create permission is granted, and phone permissions exist.
   Future<void> startNativeCallCapture() async {
+    if (!canSyncCalls) return;
     if (!isRegisteredForCurrentEmployee || _isMonitoringNativeCalls) return;
     if (_isAndroidPlatform() && !(_phonePermissionStatus?.isGranted ?? false)) {
       return;
@@ -802,6 +1042,11 @@ class CallingProvider extends ChangeNotifier {
   /// persists new/changed records locally with `(externalId, revision)`, and
   /// runs batch sync via `POST /mobile/calling/devices/{id}/calls`.
   Future<CallingSyncResult?> captureCallLogsAndSync() async {
+    if (!canSyncCalls) {
+      _errorMessage = 'Missing calling_sync create permission.';
+      notifyListeners();
+      return null;
+    }
     final registration = _activeRegistration;
     final employeeId = _currentEmployeeId;
     if (registration == null ||
@@ -822,6 +1067,11 @@ class CallingProvider extends ChangeNotifier {
     List<NativeCapturedCall> calls, {
     bool syncNow = true,
   }) async {
+    if (permissions.hasExplicitSource && !canSyncCalls) {
+      _errorMessage = 'Missing calling_sync create permission.';
+      notifyListeners();
+      return null;
+    }
     final registration = _activeRegistration;
     final employeeId = _currentEmployeeId;
     if (registration == null ||
@@ -992,6 +1242,11 @@ class CallingProvider extends ChangeNotifier {
   /// Flushes pending call synchronization strictly for the currently signed-in
   /// employee's active device registration.
   Future<CallingSyncResult?> flushPendingSync() async {
+    if (permissions.hasExplicitSource && !canSyncCalls) {
+      _errorMessage = 'Missing calling_sync create permission.';
+      notifyListeners();
+      return null;
+    }
     final registration = _activeRegistration;
     final employeeId = _currentEmployeeId;
     if (registration == null ||
@@ -1401,6 +1656,13 @@ class CallingProvider extends ChangeNotifier {
     _activeDialerSession = null;
     _activeDialerOffer = null;
     _autoDialerNeedsProgressReconciliation = false;
+    _sessionPermissions = CallingPermissions.allDenied;
+    _remoteCallHistory = const [];
+    _remoteHistoryTotal = 0;
+    _remoteHistoryHasMore = false;
+    _historyErrorMessage = null;
+    _performanceMetrics = null;
+    _performanceErrorMessage = null;
     _errorMessage = null;
     _stage = _noticeAcknowledged
         ? CallingOnboardingStage.uninitialized

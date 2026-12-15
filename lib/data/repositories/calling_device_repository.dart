@@ -3,6 +3,7 @@ import 'package:trueroot_attendance/data/api/api_constants.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
 import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
+import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 
@@ -464,5 +465,69 @@ class CallingDeviceRepository {
         normalizedMessage.contains('already registered to another') ||
         normalizedMessage.contains('assigned to another') ||
         normalizedMessage.contains('requires release');
+  }
+
+  /// Fetches server-scoped call history (`GET /calling/history`) with IST
+  /// (`+05:30`) date-only filters and pagination.
+  Future<CallingHistoryResponse> fetchCallHistory({
+    CallingHistoryFilter filter = const CallingHistoryFilter(),
+  }) async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/calling/history',
+      queryParameters: filter.toQueryParameters(),
+      requiresAuth: true,
+    );
+    return CallingHistoryResponse.fromApiResponse(response.data);
+  }
+
+  /// Fetches hierarchy-scoped calling performance metrics
+  /// (`GET /calling/performance`) with IST (`+05:30`) date-only filters.
+  Future<CallingPerformanceMetrics> fetchCallingPerformance({
+    CallingPerformanceFilter filter = const CallingPerformanceFilter(),
+  }) async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/calling/performance',
+      queryParameters: filter.toQueryParameters(),
+      requiresAuth: true,
+    );
+    return CallingPerformanceMetrics.fromApiResponse(response.data);
+  }
+
+  /// Deletes the server recording for [callId].
+  Future<void> deleteCallRecording({required String callId}) async {
+    await _ensureAuthenticatedToken();
+    final encodedId = Uri.encodeComponent(callId);
+    await _apiClient.delete(
+      '/calling/calls/$encodedId/recording',
+      requiresAuth: true,
+    );
+  }
+
+  /// Explicit lead creation for unknown contacts in history (`POST /leads`).
+  Future<Map<String, dynamic>> createLeadFromUnknownCall({
+    required String phone,
+    required String name,
+    String? callId,
+    String? notes,
+  }) async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.post(
+      '/leads',
+      body: {
+        'name': name.trim(),
+        'phone': phone.trim(),
+        if (callId != null && callId.trim().isNotEmpty)
+          'callId': callId.trim(),
+        if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim(),
+      },
+      requiresAuth: true,
+    );
+    final payload = response.data;
+    if (payload is Map) {
+      return Map<String, dynamic>.from(payload);
+    }
+    return const <String, dynamic>{};
   }
 }

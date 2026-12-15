@@ -52,6 +52,14 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
     final authProvider = context.read<AuthProvider>();
     final callingProvider = context.read<CallingProvider>();
 
+    final session = authProvider.session;
+    if (session != null) {
+      callingProvider.updateSessionPermissions(
+        user: session.user,
+        rawSession: session.raw,
+      );
+    }
+
     final results = await Future.wait([
       PermissionOnboardingService.instance.shouldShowOnboarding(),
       callingProvider.initializeForEmployee(authProvider.currentEmployeeId),
@@ -67,9 +75,16 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
-      context.read<AuthProvider>().checkDailyCutoffAndLogoutIfNeeded();
-      context.read<CallingProvider>().refreshCallingConfigAndPending();
+      final authProvider = context.read<AuthProvider>();
+      authProvider.checkDailyCutoffAndLogoutIfNeeded();
       final callingProvider = context.read<CallingProvider>();
+      final session = authProvider.session;
+      if (session != null) {
+        callingProvider.updateSessionPermissions(
+          user: session.user,
+          rawSession: session.raw,
+        );
+      }
       callingProvider.refreshCallingConfigAndPending();
       if (callingProvider.activeDialerSession != null &&
           callingProvider.autoDialerNeedsProgressReconciliation) {

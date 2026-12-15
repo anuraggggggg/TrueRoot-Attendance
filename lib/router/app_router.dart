@@ -3,6 +3,7 @@ import 'package:trueroot_attendance/screen/attendance_home_shell.dart';
 import 'package:trueroot_attendance/screen/auto_dialer_screen.dart';
 import 'package:trueroot_attendance/screen/calling_device_handoff_screen.dart';
 import 'package:trueroot_attendance/screen/calling_history_screen.dart';
+import 'package:trueroot_attendance/screen/calling_performance_screen.dart';
 import 'package:trueroot_attendance/screen/company_call_logging_notice_screen.dart';
 import 'package:trueroot_attendance/screen/forgot_password_screen.dart';
 import 'package:trueroot_attendance/screen/leaves_holidays_payslips_screen.dart';
@@ -22,6 +23,7 @@ class AppRouter {
   static const String callingNotice = '/calling-notice';
   static const String callingDeviceHandoff = '/calling-device-handoff';
   static const String callingHistory = '/calling-history';
+  static const String callingPerformance = '/calling-performance';
   static const String postCallWorkflow = '/post-call-workflow';
   static const String autoDialer = '/auto-dialer';
   static const String dashboard = '/dashboard';
@@ -56,6 +58,10 @@ class AppRouter {
       case callingHistory:
         return MaterialPageRoute(
           builder: (_) => const CallingHistoryScreen(),
+        );
+      case callingPerformance:
+        return MaterialPageRoute(
+          builder: (_) => const CallingPerformanceScreen(),
         );
       case postCallWorkflow:
         return MaterialPageRoute(
