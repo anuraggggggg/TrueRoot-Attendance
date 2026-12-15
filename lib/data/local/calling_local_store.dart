@@ -2,7 +2,9 @@ import 'dart:convert';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
+import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 import 'package:uuid/uuid.dart';
 
 /// Persists calling notice acknowledgment, local installation UUID, active
@@ -29,6 +31,11 @@ class CallingLocalStore {
       'trueroot_calling_active_registration';
   static const String _employeeRegistrationPrefix =
       'trueroot_calling_registration::';
+  static const String _employeeConfigPrefix = 'trueroot_calling_config::';
+  static const String _employeeDialerSessionPrefix =
+      'trueroot_calling_dialer_session::';
+  static const String _employeeDialerOfferPrefix =
+      'trueroot_calling_dialer_offer::';
   static const String _partitionEventsPrefix = 'trueroot_calling_events::';
   static const String _partitionCursorPrefix = 'trueroot_calling_cursor::';
 
@@ -144,6 +151,120 @@ class CallingLocalStore {
     return _decodeRegistration(prefs.getString(_activeRegistrationKey));
   }
 
+  Future<void> saveCallingConfig(
+    String employeeId,
+    CallingMasterConfig config,
+  ) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await _preferencesProvider();
+    await prefs.setString(
+      '$_employeeConfigPrefix${Uri.encodeComponent(trimmed)}',
+      jsonEncode(config.toJson()),
+    );
+  }
+
+  Future<CallingMasterConfig?> getCallingConfig(String employeeId) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return null;
+    final prefs = await _preferencesProvider();
+    final raw = prefs.getString(
+      '$_employeeConfigPrefix${Uri.encodeComponent(trimmed)}',
+    );
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      return CallingMasterConfig.fromJson(Map<String, dynamic>.from(decoded));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveAutoDialerSession(CallingAutoDialerSession session) async {
+    final trimmed = session.employeeId.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await _preferencesProvider();
+    await prefs.setString(
+      '$_employeeDialerSessionPrefix${Uri.encodeComponent(trimmed)}',
+      jsonEncode(session.toJson()),
+    );
+  }
+
+  Future<CallingAutoDialerSession?> getAutoDialerSession(
+    String employeeId,
+  ) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return null;
+    final prefs = await _preferencesProvider();
+    final raw = prefs.getString(
+      '$_employeeDialerSessionPrefix${Uri.encodeComponent(trimmed)}',
+    );
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final session = CallingAutoDialerSession.fromJson(
+        Map<String, dynamic>.from(decoded),
+      );
+      if (session.sessionId.isEmpty || session.employeeId != trimmed) {
+        return null;
+      }
+      return session;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clearAutoDialerSession(String employeeId) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await _preferencesProvider();
+    await prefs.remove(
+      '$_employeeDialerSessionPrefix${Uri.encodeComponent(trimmed)}',
+    );
+  }
+
+  Future<void> saveAutoDialerOffer(CallingDialerOffer offer) async {
+    final trimmed = offer.employeeId.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await _preferencesProvider();
+    await prefs.setString(
+      '$_employeeDialerOfferPrefix${Uri.encodeComponent(trimmed)}',
+      jsonEncode(offer.toJson()),
+    );
+  }
+
+  Future<CallingDialerOffer?> getAutoDialerOffer(String employeeId) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return null;
+    final prefs = await _preferencesProvider();
+    final raw = prefs.getString(
+      '$_employeeDialerOfferPrefix${Uri.encodeComponent(trimmed)}',
+    );
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return null;
+      final offer = CallingDialerOffer.fromJson(
+        Map<String, dynamic>.from(decoded),
+      );
+      if (offer.employeeId != trimmed) return null;
+      return offer;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> clearAutoDialerOffer(String employeeId) async {
+    final trimmed = employeeId.trim();
+    if (trimmed.isEmpty) return;
+    final prefs = await _preferencesProvider();
+    await prefs.remove(
+      '$_employeeDialerOfferPrefix${Uri.encodeComponent(trimmed)}',
+    );
+  }
+
   Future<void> clearDeviceRegistration({
     String? employeeId,
     String? deviceId,
@@ -211,6 +332,7 @@ class CallingLocalStore {
     int? timeZoneOffsetMinutes,
     int? durationSeconds,
     CallOrigin origin = CallOrigin.unknown,
+    String? queueEntryId,
     CallRecordingState recordingState = CallRecordingState.unsupported,
     Map<String, dynamic> metadata = const <String, dynamic>{},
     String? externalIdOverride,
@@ -237,8 +359,8 @@ class CallingLocalStore {
 
     if (existing == null) {
       final created = CallingSyncEvent(
-        externalId: (externalIdOverride != null &&
-                externalIdOverride.trim().isNotEmpty)
+        externalId:
+            (externalIdOverride != null && externalIdOverride.trim().isNotEmpty)
             ? externalIdOverride.trim()
             : _uuid.v4(),
         revision: 1,
@@ -253,6 +375,7 @@ class CallingLocalStore {
         timeZoneOffsetMinutes: timeZoneOffsetMinutes,
         durationSeconds: durationSeconds,
         origin: origin,
+        queueEntryId: queueEntryId,
         recordingState: recordingState,
         pendingSync: true,
         metadata: metadata,
@@ -262,6 +385,13 @@ class CallingLocalStore {
       return created;
     }
 
+    final resolvedOrigin =
+        (existing.origin == CallOrigin.autoDialer &&
+            origin == CallOrigin.unknown)
+        ? existing.origin
+        : origin;
+    final resolvedQueueEntryId = queueEntryId ?? existing.queueEntryId;
+
     final changed =
         existing.phoneNumber != normalizedPhone ||
         existing.direction != direction ||
@@ -269,7 +399,8 @@ class CallingLocalStore {
         existing.connectionState != connectionState ||
         existing.startedAt.toUtc() != startedAt.toUtc() ||
         existing.durationSeconds != durationSeconds ||
-        existing.origin != origin ||
+        existing.origin != resolvedOrigin ||
+        existing.queueEntryId != resolvedQueueEntryId ||
         existing.recordingState != recordingState ||
         !_mapsEqual(existing.metadata, metadata);
 
@@ -288,7 +419,8 @@ class CallingLocalStore {
       timeZoneOffsetMinutes: timeZoneOffsetMinutes,
       durationSeconds: durationSeconds,
       clearDurationSeconds: durationSeconds == null,
-      origin: origin,
+      origin: resolvedOrigin,
+      queueEntryId: resolvedQueueEntryId,
       recordingState: recordingState,
       metadata: metadata,
     );
@@ -356,7 +488,8 @@ class CallingLocalStore {
       return decoded
           .whereType<Map>()
           .map(
-            (item) => CallingSyncEvent.fromJson(Map<String, dynamic>.from(item)),
+            (item) =>
+                CallingSyncEvent.fromJson(Map<String, dynamic>.from(item)),
           )
           .where((event) => event.belongsTo(partition))
           .toList(growable: false);
@@ -374,8 +507,8 @@ class CallingLocalStore {
     return all.where((event) => event.needsSync).toList(growable: false);
   }
 
-  /// Persists server `id` and acknowledged `revision` mappings from
-  /// `POST /mobile/calling/devices/{id}/calls`.
+  /// Persists server `id`, acknowledged `revision`, and lead-match metadata
+  /// returned from `POST /mobile/calling/devices/{id}/calls`.
   Future<void> applyBatchSyncRecords(
     CallingPartitionKey partition,
     List<CallingBatchSyncRecord> serverRecords,
@@ -386,17 +519,76 @@ class CallingLocalStore {
     };
 
     final existing = await getAllPartitionRecords(partition);
+    final updated = <CallingSyncEvent>[];
+    for (final item in existing) {
+      final record = byExternalId[item.externalId];
+      if (record == null) {
+        updated.add(item);
+        continue;
+      }
+
+      var nextMatchStatus = item.matchStatus;
+      var nextMatchedLead = item.matchedLead;
+      var nextUpdateState = item.postCallUpdateState;
+
+      if (record.matchStatus != CallMatchStatus.pending) {
+        nextMatchStatus = record.matchStatus;
+      }
+      if (record.matchedLead != null) {
+        nextMatchedLead = record.matchedLead;
+        nextMatchStatus = CallMatchStatus.matched;
+        if (nextUpdateState == PostCallUpdateState.none &&
+            record.postCallUpdateRequired) {
+          nextUpdateState = PostCallUpdateState.pending;
+        }
+      } else if (record.matchStatus == CallMatchStatus.unmatched) {
+        nextMatchedLead = null;
+        nextUpdateState = PostCallUpdateState.none;
+      }
+
+      updated.add(
+        item.markSynced(
+          serverId: record.id,
+          acknowledgedRevision: record.revision,
+          matchStatus: nextMatchStatus,
+          matchedLead: nextMatchedLead,
+          postCallUpdateState: nextUpdateState,
+        ),
+      );
+    }
+    await _writePartitionEvents(partition, updated);
+  }
+
+  Future<void> updateCallWorkflowState(
+    CallingPartitionKey partition, {
+    String? externalId,
+    String? serverCallId,
+    CallMatchStatus? matchStatus,
+    CallingLeadCandidate? matchedLead,
+    bool clearMatchedLead = false,
+    PostCallUpdateState? postCallUpdateState,
+  }) async {
+    final existing = await getAllPartitionRecords(partition);
+    var changed = false;
     final updated = <CallingSyncEvent>[
       for (final item in existing)
-        if (byExternalId.containsKey(item.externalId))
-          item.markSynced(
-            serverId: byExternalId[item.externalId]!.id,
-            acknowledgedRevision: byExternalId[item.externalId]!.revision,
-          )
+        if ((externalId != null && item.externalId == externalId) ||
+            (serverCallId != null && item.serverId == serverCallId))
+          () {
+            changed = true;
+            return item.withWorkflowUpdate(
+              matchStatus: matchStatus,
+              matchedLead: matchedLead,
+              clearMatchedLead: clearMatchedLead,
+              postCallUpdateState: postCallUpdateState,
+            );
+          }()
         else
           item,
     ];
-    await _writePartitionEvents(partition, updated);
+    if (changed) {
+      await _writePartitionEvents(partition, updated);
+    }
   }
 
   Future<void> removePendingEvents(

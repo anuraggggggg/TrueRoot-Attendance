@@ -500,9 +500,14 @@ class _CallingDeviceStatusCard extends StatelessWidget {
                         Navigator.of(context)
                             .pushNamed(AppRouter.postCallWorkflow),
                     child: Text(
-                      'Pending Updates (${callingProvider.pendingPostCallItems.length})',
+                      'Pending (${callingProvider.pendingPostCallItems.length})',
                     ),
                   ),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(context).pushNamed(AppRouter.autoDialer),
+                  child: const Text('Auto-Dialer'),
+                ),
                 TextButton(
                   onPressed: () =>
                       Navigator.of(context).pushNamed(AppRouter.callingHistory),

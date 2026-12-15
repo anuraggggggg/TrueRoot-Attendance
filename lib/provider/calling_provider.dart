@@ -5,7 +5,9 @@ import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/calling_local_store.dart';
+import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
+import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 import 'package:trueroot_attendance/data/repositories/calling_device_repository.dart';
 import 'package:trueroot_attendance/services/calling_sync_service.dart';
 import 'package:trueroot_attendance/services/native_call_capture_service.dart';
@@ -88,6 +90,15 @@ class CallingProvider extends ChangeNotifier {
   int _pendingEventCount = 0;
   String? _errorMessage;
   bool _isBusy = false;
+  CallingMasterConfig _masterConfig = const CallingMasterConfig();
+  List<PendingPostCallItem> _pendingPostCallItems = const [];
+  List<CallingSyncEvent> _callHistory = const [];
+
+  List<CallingMasterStatusOption> _autoDialerStatuses = const [];
+  CallingEligibleLeadsPage? _eligibleLeadsPage;
+  CallingAutoDialerSession? _activeDialerSession;
+  CallingDialerOffer? _activeDialerOffer;
+  bool _autoDialerNeedsProgressReconciliation = false;
 
   CallingOnboardingStage get stage => _stage;
   bool get noticeAcknowledged => _noticeAcknowledged;
@@ -99,6 +110,26 @@ class CallingProvider extends ChangeNotifier {
   int get pendingEventCount => _pendingEventCount;
   String? get errorMessage => _errorMessage;
   bool get isBusy => _isBusy;
+  CallingMasterConfig get masterConfig => _masterConfig;
+  bool get postCallUpdateMandatory => _masterConfig.postCallUpdateMandatory;
+  List<PendingPostCallItem> get pendingPostCallItems =>
+      List.unmodifiable(_pendingPostCallItems);
+  PendingPostCallItem? get nextPendingPostCallItem =>
+      _pendingPostCallItems.isEmpty ? null : _pendingPostCallItems.first;
+  bool get needsPostCallWorkflow => _pendingPostCallItems.isNotEmpty;
+  bool get hasMandatoryPendingUpdates =>
+      _masterConfig.postCallUpdateMandatory && _pendingPostCallItems.isNotEmpty;
+  List<CallingSyncEvent> get callHistory => List.unmodifiable(_callHistory);
+
+  List<CallingMasterStatusOption> get autoDialerStatuses =>
+      List.unmodifiable(_autoDialerStatuses);
+  CallingEligibleLeadsPage? get eligibleLeadsPage => _eligibleLeadsPage;
+  CallingAutoDialerSession? get activeDialerSession => _activeDialerSession;
+  CallingDialerOffer? get activeDialerOffer => _activeDialerOffer;
+  CallingSessionProgress? get activeDialerProgress =>
+      _activeDialerSession?.progress;
+  bool get autoDialerNeedsProgressReconciliation =>
+      _autoDialerNeedsProgressReconciliation;
 
   bool get isAndroid => _isAndroidPlatform();
   bool get needsMandatoryNotice => !_noticeAcknowledged;
@@ -132,12 +163,31 @@ class CallingProvider extends ChangeNotifier {
     if (_currentEmployeeId == null) {
       _activeRegistration = null;
       _pendingEventCount = 0;
+      _pendingPostCallItems = const [];
+      _callHistory = const [];
+      _masterConfig = const CallingMasterConfig();
+      _autoDialerStatuses = const [];
+      _eligibleLeadsPage = null;
+      _activeDialerSession = null;
+      _activeDialerOffer = null;
+      _autoDialerNeedsProgressReconciliation = false;
       _stage = _noticeAcknowledged
           ? CallingOnboardingStage.uninitialized
           : CallingOnboardingStage.noticeRequired;
       notifyListeners();
       return;
     }
+
+    final cachedConfig = await _localStore.getCallingConfig(_currentEmployeeId!);
+    if (cachedConfig != null) {
+      _masterConfig = cachedConfig;
+    }
+    _activeDialerSession = await _localStore.getAutoDialerSession(
+      _currentEmployeeId!,
+    );
+    _activeDialerOffer = await _localStore.getAutoDialerOffer(
+      _currentEmployeeId!,
+    );
 
     // Strict partitioning: never adopt a registration owned by another employee.
     final employeeRegistration = await _localStore
@@ -148,18 +198,24 @@ class CallingProvider extends ChangeNotifier {
       _pendingEventCount = await _syncService.pendingCount(
         _activeRegistration!.partitionKey,
       );
+      _callHistory = await _localStore.getAllPartitionRecords(
+        _activeRegistration!.partitionKey,
+      );
       _phonePermissionStatus = await _permissionService
           .checkPhoneAndCallLogPermission();
       _stage = CallingOnboardingStage.registered;
       notifyListeners();
       unawaited(startNativeCallCapture());
+      await refreshCallingConfigAndPending();
       return;
     }
 
+    _callHistory = const [];
     _pendingEventCount = 0;
     if (!_noticeAcknowledged || _installationId == null) {
       _stage = CallingOnboardingStage.noticeRequired;
       notifyListeners();
+      await refreshCallingConfigAndPending();
       return;
     }
 
@@ -168,6 +224,7 @@ class CallingProvider extends ChangeNotifier {
     if (_isAndroidPlatform() && !(_phonePermissionStatus?.isGranted ?? false)) {
       _stage = CallingOnboardingStage.permissionRequired;
       notifyListeners();
+      await refreshCallingConfigAndPending();
       return;
     }
 
@@ -177,6 +234,40 @@ class CallingProvider extends ChangeNotifier {
       _stage = CallingOnboardingStage.uninitialized;
       notifyListeners();
     }
+    await refreshCallingConfigAndPending();
+  }
+
+  /// Fetches Calling Master configuration via `GET /mobile/calling/config`
+  /// (at login and app resume) and, when `postCallUpdateMandatory` is true,
+  /// recovers pending post-call items via `GET /mobile/calling/pending`.
+  Future<void> refreshCallingConfigAndPending() async {
+    final employeeId = _currentEmployeeId;
+    if (employeeId == null || employeeId.isEmpty) return;
+
+    try {
+      final fetched = await _repository.fetchConfig();
+      _masterConfig = fetched;
+      await _localStore.saveCallingConfig(employeeId, fetched);
+    } catch (_) {}
+
+    if (_masterConfig.postCallUpdateMandatory) {
+      try {
+        final pendingResponse = await _repository.fetchPendingCalls();
+        if (pendingResponse.statuses.isNotEmpty &&
+            _masterConfig.statuses.isEmpty) {
+          _masterConfig = CallingMasterConfig(
+            postCallUpdateMandatory: _masterConfig.postCallUpdateMandatory,
+            allowExplicitSkip: _masterConfig.allowExplicitSkip,
+            statuses: pendingResponse.statuses,
+            fetchedAt: _masterConfig.fetchedAt,
+          );
+          await _localStore.saveCallingConfig(employeeId, _masterConfig);
+        }
+        _mergePendingItems(pendingResponse.items, replaceAll: true);
+      } catch (_) {}
+    }
+
+    notifyListeners();
   }
 
   /// Step 1 of first-launch calling flow:
@@ -337,16 +428,340 @@ class CallingProvider extends ChangeNotifier {
     }
   }
 
+  /// Guards new CRM dialer offers when `postCallUpdateMandatory` is active
+  /// and pending post-call updates remain unresolved.
+  CallingDialerOfferResult requestCrmDialerOffer({
+    required String phoneNumber,
+    DateTime? initiatedAt,
+  }) {
+    if (hasMandatoryPendingUpdates) {
+      return CallingDialerOfferResult.blocked(
+        pendingCount: _pendingPostCallItems.length,
+        message:
+            'Complete ${_pendingPostCallItems.length} pending post-call update(s) before requesting another dialer offer.',
+      );
+    }
+    registerCrmManualCallAttempt(phoneNumber, initiatedAt: initiatedAt);
+    return const CallingDialerOfferResult.allowed();
+  }
+
   /// Notes a CRM-initiated outgoing dial attempt. Never creates a call record
   /// on its own; only tags an actual captured outgoing call as `CRM_MANUAL`.
   void registerCrmManualCallAttempt(
     String phoneNumber, {
     DateTime? initiatedAt,
   }) {
+    if (hasMandatoryPendingUpdates) {
+      return;
+    }
     _dialerOriginTracker.registerCrmManualCallAttempt(
       phoneNumber: phoneNumber,
       initiatedAt: initiatedAt,
     );
+  }
+
+  /// Fetches active master statuses via `GET /mobile/calling/statuses`.
+  Future<List<CallingMasterStatusOption>> fetchAutoDialerStatuses() async {
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final statuses = await _repository.fetchStatuses();
+      _autoDialerStatuses = statuses;
+      return statuses;
+    } on ApiException catch (error) {
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Previews eligible assigned leads for [statusId] via
+  /// `GET /mobile/calling/eligible?statusId={id}&page={page}`.
+  Future<CallingEligibleLeadsPage> previewEligibleLeads({
+    required String statusId,
+    int page = 1,
+  }) async {
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final result = await _repository.fetchEligibleLeads(
+        statusId: statusId,
+        page: page,
+      );
+      _eligibleLeadsPage = result;
+      return result;
+    } on ApiException catch (error) {
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Starts an Auto-Dialer session via `POST /mobile/calling/sessions` with
+  /// `{ "statusId": statusId }` and persists `sessionId` across app pauses/restarts.
+  Future<CallingAutoDialerSession> startAutoDialerSession({
+    required String statusId,
+  }) async {
+    final employeeId = _currentEmployeeId;
+    if (employeeId == null || employeeId.isEmpty) {
+      throw StateError(
+        'Employee must be signed in to start an Auto-Dialer session.',
+      );
+    }
+
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final session = await _repository.startAutoDialerSession(
+        statusId: statusId,
+        employeeId: employeeId,
+      );
+      _activeDialerSession = session;
+      _autoDialerNeedsProgressReconciliation = false;
+      await _localStore.saveAutoDialerSession(session);
+      return session;
+    } on ApiException catch (error) {
+      if (error.type == ApiExceptionType.timeout) {
+        _autoDialerNeedsProgressReconciliation = true;
+      }
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Fetches the next Auto-Dialer lead offer via
+  /// `GET /mobile/calling/sessions/{id}/next` and retains the nullable
+  /// `queueEntryId` locally until a call is synchronized or explicitly skipped.
+  Future<CallingNextOfferResponse> fetchNextAutoDialerOffer() async {
+    final employeeId = _currentEmployeeId;
+    final session = _activeDialerSession;
+    if (employeeId == null || employeeId.isEmpty || session == null) {
+      throw StateError('An active Auto-Dialer session is required.');
+    }
+    if (hasMandatoryPendingUpdates) {
+      throw StateError(
+        'Complete pending post-call updates before requesting another Auto-Dialer offer.',
+      );
+    }
+
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final response = await _repository.fetchNextAutoDialerOffer(
+        sessionId: session.sessionId,
+        employeeId: employeeId,
+      );
+
+      final nextSession = session.copyWith(
+        state: response.sessionState,
+        progress: response.progress ?? session.progress,
+      );
+      _activeDialerSession = nextSession;
+      await _localStore.saveAutoDialerSession(nextSession);
+
+      if (response.leadIneligible ||
+          (response.offer != null && !response.offer!.eligible)) {
+        _activeDialerOffer = null;
+        await _localStore.clearAutoDialerOffer(employeeId);
+        await refreshAutoDialerQueue();
+      } else if (response.offer != null) {
+        _activeDialerOffer = response.offer;
+        await _localStore.saveAutoDialerOffer(response.offer!);
+      }
+
+      return response;
+    } on ApiException catch (error) {
+      if (error.type == ApiExceptionType.timeout) {
+        _autoDialerNeedsProgressReconciliation = true;
+      } else if (_isIneligibilityError(error)) {
+        _activeDialerOffer = null;
+        await _localStore.clearAutoDialerOffer(employeeId);
+        await refreshAutoDialerQueue();
+      }
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  /// Explicitly skips the retained Auto-Dialer offer, releasing its retained
+  /// `queueEntryId`, and refreshes queue progress.
+  Future<void> skipCurrentAutoDialerOffer() async {
+    final employeeId = _currentEmployeeId;
+    if (employeeId != null && employeeId.isNotEmpty) {
+      await _localStore.clearAutoDialerOffer(employeeId);
+    }
+    _activeDialerOffer = null;
+    notifyListeners();
+
+    if (_activeDialerSession != null) {
+      try {
+        await refreshAutoDialerProgress();
+      } catch (_) {}
+    }
+  }
+
+  /// Refreshes the eligible queue and session progress when a lead loses
+  /// eligibility.
+  Future<void> refreshAutoDialerQueue() async {
+    final session = _activeDialerSession;
+    if (session == null) return;
+    try {
+      _eligibleLeadsPage = await _repository.fetchEligibleLeads(
+        statusId: session.statusId,
+        page: 1,
+      );
+    } catch (_) {}
+    try {
+      await refreshAutoDialerProgress();
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// Calls `GET /mobile/calling/sessions/{id}/progress` and updates session
+  /// state (`ACTIVE`/`PAUSED`/`COMPLETED`) and counts.
+  Future<CallingSessionProgress?> refreshAutoDialerProgress() async {
+    final session = _activeDialerSession;
+    if (session == null) return null;
+    final progress = await _repository.fetchSessionProgress(
+      sessionId: session.sessionId,
+    );
+    final updatedSession = session.copyWith(
+      state: progress.state,
+      progress: progress,
+    );
+    _activeDialerSession = updatedSession;
+    await _localStore.saveAutoDialerSession(updatedSession);
+    _autoDialerNeedsProgressReconciliation = false;
+    notifyListeners();
+    return progress;
+  }
+
+  /// Reconciles session progress via `GET /mobile/calling/sessions/{id}/progress`
+  /// (required after any timeout) before deciding whether to dial.
+  Future<CallingAutoDialerDecision> reconcileSessionBeforeDial() async {
+    final employeeId = _currentEmployeeId;
+    final session = _activeDialerSession;
+    if (employeeId == null || employeeId.isEmpty || session == null) {
+      return const CallingAutoDialerDecision(
+        shouldDial: false,
+        sessionState: CallingSessionState.completed,
+        reason: 'No active Auto-Dialer session.',
+      );
+    }
+
+    final previousIneligibleCount = session.progress?.ineligibleCount ?? 0;
+    final progress = await refreshAutoDialerProgress();
+    if (progress == null) {
+      return CallingAutoDialerDecision(
+        shouldDial: false,
+        sessionState: session.state,
+        reason: 'Unable to fetch session progress.',
+      );
+    }
+
+    var queueRefreshed = false;
+    if (progress.ineligibleCount > previousIneligibleCount) {
+      try {
+        _eligibleLeadsPage = await _repository.fetchEligibleLeads(
+          statusId: session.statusId,
+          page: 1,
+        );
+        queueRefreshed = true;
+      } catch (_) {}
+    }
+
+    if (progress.state == CallingSessionState.completed) {
+      _activeDialerOffer = null;
+      await _localStore.clearAutoDialerOffer(employeeId);
+      notifyListeners();
+      return CallingAutoDialerDecision(
+        shouldDial: false,
+        sessionState: CallingSessionState.completed,
+        progress: progress,
+        queueRefreshed: queueRefreshed,
+        reason: 'Auto-Dialer session is completed.',
+      );
+    }
+
+    if (progress.state == CallingSessionState.paused) {
+      return CallingAutoDialerDecision(
+        shouldDial: false,
+        sessionState: CallingSessionState.paused,
+        progress: progress,
+        queueRefreshed: queueRefreshed,
+        reason: 'Auto-Dialer session is paused.',
+      );
+    }
+
+    if (hasMandatoryPendingUpdates) {
+      return CallingAutoDialerDecision(
+        shouldDial: false,
+        sessionState: progress.state,
+        progress: progress,
+        queueRefreshed: queueRefreshed,
+        reason: 'Complete pending post-call updates before dialing.',
+      );
+    }
+
+    if (_activeDialerOffer != null &&
+        _activeDialerOffer!.eligible &&
+        progress.offeredCount > 0) {
+      return CallingAutoDialerDecision(
+        shouldDial: true,
+        sessionState: progress.state,
+        progress: progress,
+        offer: _activeDialerOffer,
+        queueRefreshed: queueRefreshed,
+      );
+    }
+
+    if (progress.waitingCount > 0) {
+      final next = await fetchNextAutoDialerOffer();
+      return CallingAutoDialerDecision(
+        shouldDial: next.offer != null && next.offer!.eligible,
+        sessionState: next.sessionState,
+        progress: next.progress ?? progress,
+        offer: next.offer,
+        queueRefreshed: queueRefreshed || next.leadIneligible,
+        reason: next.message,
+      );
+    }
+
+    return CallingAutoDialerDecision(
+      shouldDial: false,
+      sessionState: progress.state,
+      progress: progress,
+      queueRefreshed: queueRefreshed,
+      reason: 'No waiting or offered leads remaining in queue.',
+    );
+  }
+
+  static bool _isIneligibilityError(ApiException error) {
+    final body = error.body;
+    if (body is Map) {
+      final code = (body['code'] ?? body['errorCode'] ?? '')
+          .toString()
+          .toUpperCase();
+      if (code.contains('INELIGIBLE') || code.contains('ELIGIBILITY')) {
+        return true;
+      }
+    }
+    final msg = error.message.toLowerCase();
+    return msg.contains('ineligible') || msg.contains('eligibility');
   }
 
   /// Starts listening to native Android call-state and call-log changes when
@@ -420,11 +835,25 @@ class CallingProvider extends ChangeNotifier {
         continue;
       }
 
-      final origin = _dialerOriginTracker.consumeOriginForCapturedCall(
-        direction: call.direction,
-        phoneNumber: call.phoneNumber,
-        startedAt: call.startedAt,
-      );
+      CallOrigin origin = CallOrigin.unknown;
+      String? queueEntryId;
+
+      final offer = _activeDialerOffer;
+      if (_matchesAutoDialerOffer(
+        offer: offer,
+        employeeId: employeeId,
+        call: call,
+      )) {
+        origin = CallOrigin.autoDialer;
+        queueEntryId = offer!.queueEntryId;
+      } else {
+        origin = _dialerOriginTracker.consumeOriginForCapturedCall(
+          direction: call.direction,
+          phoneNumber: call.phoneNumber,
+          startedAt: call.startedAt,
+        );
+      }
+
       final recordingState = call.recordingSupported
           ? ((call.durationSeconds ?? 0) > 0 ||
                     call.connectionState == 'CONNECTED'
@@ -432,7 +861,7 @@ class CallingProvider extends ChangeNotifier {
                 : CallRecordingState.none)
           : CallRecordingState.unsupported;
 
-      await _syncService.captureAndPersistCall(
+      final persisted = await _syncService.captureAndPersistCall(
         registration: registration,
         nativeCallId: call.nativeCallId,
         direction: call.direction,
@@ -443,11 +872,24 @@ class CallingProvider extends ChangeNotifier {
         timeZoneOffsetMinutes: call.timeZoneOffsetMinutes,
         durationSeconds: call.durationSeconds,
         origin: origin,
+        queueEntryId: queueEntryId,
         recordingState: recordingState,
       );
+
+      if (persisted != null &&
+          origin == CallOrigin.autoDialer &&
+          offer != null &&
+          offer.linkedExternalId == null) {
+        final linked = offer.copyWith(linkedExternalId: persisted.externalId);
+        _activeDialerOffer = linked;
+        await _localStore.saveAutoDialerOffer(linked);
+      }
     }
 
     _pendingEventCount = await _syncService.pendingCount(
+      registration.partitionKey,
+    );
+    _callHistory = await _localStore.getAllPartitionRecords(
       registration.partitionKey,
     );
     notifyListeners();
@@ -499,10 +941,32 @@ class CallingProvider extends ChangeNotifier {
     _pendingEventCount = await _syncService.pendingCount(
       registration.partitionKey,
     );
+    _callHistory = await _localStore.getAllPartitionRecords(
+      registration.partitionKey,
+    );
     notifyListeners();
 
     if (!syncNow) return null;
     return flushPendingSync();
+  }
+
+  bool _matchesAutoDialerOffer({
+    required CallingDialerOffer? offer,
+    required String employeeId,
+    required NativeCapturedCall call,
+  }) {
+    if (offer == null || !offer.eligible) return false;
+    if (offer.employeeId != employeeId) return false;
+    if (call.direction != CallDirection.outgoing) return false;
+    if (!CrmDialerOriginTracker.numbersMatch(
+      offer.phoneNumber,
+      call.phoneNumber,
+    )) {
+      return false;
+    }
+    final diff = call.startedAt.toUtc().difference(offer.issuedAt.toUtc());
+    return diff >= const Duration(seconds: -5) &&
+        diff <= const Duration(minutes: 5);
   }
 
   /// Enqueues an offline calling event strictly partitioned under the current
@@ -536,13 +1000,295 @@ class CallingProvider extends ChangeNotifier {
       return null;
     }
 
-    final result = await _syncService.awaitInFlightAndFlush(
-      registration.partitionKey,
-      registeredAtCutoff: registration.registeredAt,
-    );
-    _pendingEventCount = result.remainingCount;
+    try {
+      final result = await _syncService.awaitInFlightAndFlush(
+        registration.partitionKey,
+        registeredAtCutoff: registration.registeredAt,
+      );
+      _pendingEventCount = result.remainingCount;
+      _callHistory = await _localStore.getAllPartitionRecords(
+        registration.partitionKey,
+      );
+
+      final offer = _activeDialerOffer;
+      if (offer != null && offer.linkedExternalId != null) {
+        final linkedRecord = _callHistory
+            .where((e) => e.externalId == offer.linkedExternalId)
+            .firstOrNull;
+        if (linkedRecord != null && !linkedRecord.needsSync) {
+          _activeDialerOffer = null;
+          await _localStore.clearAutoDialerOffer(employeeId);
+        }
+      }
+
+      await _handleSyncedMatchWorkflow(registration.partitionKey, result);
+      notifyListeners();
+      return result;
+    } on ApiException catch (error) {
+      if (error.type == ApiExceptionType.timeout &&
+          _activeDialerSession != null) {
+        _autoDialerNeedsProgressReconciliation = true;
+        notifyListeners();
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> _handleSyncedMatchWorkflow(
+    CallingPartitionKey partition,
+    CallingSyncResult result,
+  ) async {
+    if (result.syncedRecords.isEmpty) return;
+    final byExternalId = <String, CallingSyncEvent>{
+      for (final item in _callHistory) item.externalId: item,
+    };
+
+    final newPending = <PendingPostCallItem>[];
+    for (final record in result.syncedRecords) {
+      final localEvent = byExternalId[record.externalId];
+      if (localEvent == null || record.id.trim().isEmpty) continue;
+
+      final stateUpper = localEvent.connectionState.trim().toUpperCase();
+      final isDisconnected =
+          stateUpper != 'RINGING' && stateUpper != 'OFFHOOK';
+      if (!isDisconnected) continue;
+
+      if (record.matchStatus == CallMatchStatus.ambiguous) {
+        List<CallingLeadCandidate> candidates = record.candidates;
+        CallingLeadCandidate? resolvedLead = record.matchedLead;
+        var resolvedStatus = CallMatchStatus.ambiguous;
+
+        try {
+          final matchResponse = await _repository.fetchMatchCandidates(
+            callId: record.id,
+          );
+          candidates = matchResponse.candidates;
+          resolvedLead = matchResponse.matchedLead;
+          resolvedStatus = matchResponse.matchStatus;
+        } catch (_) {}
+
+        if (resolvedStatus == CallMatchStatus.matched && resolvedLead != null) {
+          await _localStore.updateCallWorkflowState(
+            partition,
+            externalId: localEvent.externalId,
+            serverCallId: record.id,
+            matchStatus: CallMatchStatus.matched,
+            matchedLead: resolvedLead,
+            postCallUpdateState: PostCallUpdateState.pending,
+          );
+          newPending.add(
+            PendingPostCallItem(
+              callId: record.id,
+              externalId: localEvent.externalId,
+              phoneNumber: localEvent.phoneNumber,
+              direction: localEvent.direction,
+              connectionState: localEvent.connectionState,
+              startedAt: localEvent.startedAt,
+              durationSeconds: localEvent.durationSeconds,
+              matchStatus: CallMatchStatus.matched,
+              matchedLead: resolvedLead,
+              openFollowUps: resolvedLead.openFollowUps,
+            ),
+          );
+        } else {
+          newPending.add(
+            PendingPostCallItem(
+              callId: record.id,
+              externalId: localEvent.externalId,
+              phoneNumber: localEvent.phoneNumber,
+              direction: localEvent.direction,
+              connectionState: localEvent.connectionState,
+              startedAt: localEvent.startedAt,
+              durationSeconds: localEvent.durationSeconds,
+              matchStatus: CallMatchStatus.ambiguous,
+              candidates: candidates,
+            ),
+          );
+        }
+      } else if (record.matchStatus == CallMatchStatus.matched &&
+          record.matchedLead != null &&
+          localEvent.postCallUpdateState != PostCallUpdateState.updated &&
+          localEvent.postCallUpdateState != PostCallUpdateState.skipped &&
+          record.postCallUpdateRequired) {
+        newPending.add(
+          PendingPostCallItem(
+            callId: record.id,
+            externalId: localEvent.externalId,
+            phoneNumber: localEvent.phoneNumber,
+            direction: localEvent.direction,
+            connectionState: localEvent.connectionState,
+            startedAt: localEvent.startedAt,
+            durationSeconds: localEvent.durationSeconds,
+            matchStatus: CallMatchStatus.matched,
+            matchedLead: record.matchedLead,
+            openFollowUps: record.openFollowUps.isNotEmpty
+                ? record.openFollowUps
+                : record.matchedLead!.openFollowUps,
+          ),
+        );
+      }
+    }
+
+    if (newPending.isNotEmpty) {
+      _mergePendingItems(newPending, replaceAll: false);
+      _callHistory = await _localStore.getAllPartitionRecords(partition);
+    }
+  }
+
+  void _mergePendingItems(
+    List<PendingPostCallItem> incoming, {
+    required bool replaceAll,
+  }) {
+    if (replaceAll) {
+      _pendingPostCallItems = List<PendingPostCallItem>.from(incoming);
+      return;
+    }
+    final byCallId = <String, PendingPostCallItem>{
+      for (final item in _pendingPostCallItems) item.callId: item,
+    };
+    for (final item in incoming) {
+      byCallId[item.callId] = item;
+    }
+    _pendingPostCallItems = byCallId.values.toList(growable: false);
+  }
+
+  Future<CallingMatchResponse> fetchMatchCandidatesForCall(String callId) async {
+    _isBusy = true;
+    _errorMessage = null;
     notifyListeners();
-    return result;
+    try {
+      final response = await _repository.fetchMatchCandidates(callId: callId);
+      final updated = <PendingPostCallItem>[];
+      for (final item in _pendingPostCallItems) {
+        if (item.callId == callId) {
+          updated.add(
+            item.copyWith(
+              matchStatus: response.matchStatus,
+              matchedLead: response.matchedLead,
+              candidates: response.candidates,
+            ),
+          );
+        } else {
+          updated.add(item);
+        }
+      }
+      _pendingPostCallItems = updated;
+      return response;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<CallingMatchResponse> selectLeadForAmbiguousCall({
+    required String callId,
+    required String leadId,
+  }) async {
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      final response = await _repository.confirmLeadMatch(
+        callId: callId,
+        leadId: leadId,
+      );
+
+      final updated = <PendingPostCallItem>[];
+      CallingLeadCandidate? resolvedLead = response.matchedLead;
+      for (final item in _pendingPostCallItems) {
+        if (item.callId != callId) {
+          updated.add(item);
+          continue;
+        }
+        if (resolvedLead == null) {
+          for (final candidate in item.candidates) {
+            if (candidate.leadId == leadId) {
+              resolvedLead = candidate;
+              break;
+            }
+          }
+        }
+        resolvedLead ??= CallingLeadCandidate(
+          leadId: leadId,
+          name: 'CRM Lead',
+        );
+        updated.add(
+          item.copyWith(
+            matchStatus: CallMatchStatus.matched,
+            matchedLead: resolvedLead,
+            openFollowUps: resolvedLead.openFollowUps,
+          ),
+        );
+      }
+      _pendingPostCallItems = updated;
+
+      final partition = currentPartition;
+      if (partition != null && resolvedLead != null) {
+        await _localStore.updateCallWorkflowState(
+          partition,
+          serverCallId: callId,
+          matchStatus: CallMatchStatus.matched,
+          matchedLead: resolvedLead,
+          postCallUpdateState: PostCallUpdateState.pending,
+        );
+        _callHistory = await _localStore.getAllPartitionRecords(partition);
+      }
+
+      return response;
+    } on ApiException catch (error) {
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> submitPostCallUpdate({
+    required String callId,
+    required PostCallUpdateRequest request,
+  }) async {
+    _isBusy = true;
+    _errorMessage = null;
+    notifyListeners();
+    try {
+      await _repository.submitPostCallUpdate(
+        callId: callId,
+        request: request,
+      );
+      _pendingPostCallItems = _pendingPostCallItems
+          .where((item) => item.callId != callId)
+          .toList(growable: false);
+
+      final partition = currentPartition;
+      if (partition != null) {
+        await _localStore.updateCallWorkflowState(
+          partition,
+          serverCallId: callId,
+          postCallUpdateState: request.skipped
+              ? PostCallUpdateState.skipped
+              : PostCallUpdateState.updated,
+        );
+        _callHistory = await _localStore.getAllPartitionRecords(partition);
+      }
+    } on ApiException catch (error) {
+      _errorMessage = error.message;
+      rethrow;
+    } finally {
+      _isBusy = false;
+      notifyListeners();
+    }
+  }
+
+  bool dismissOptionalPendingItem(String callId) {
+    if (_masterConfig.postCallUpdateMandatory) {
+      return false;
+    }
+    _pendingPostCallItems = _pendingPostCallItems
+        .where((item) => item.callId != callId)
+        .toList(growable: false);
+    notifyListeners();
+    return true;
   }
 
   /// Executed before logging out while signed in:
@@ -647,6 +1393,14 @@ class CallingProvider extends ChangeNotifier {
     _activeRegistration = null;
     _ownershipConflict = null;
     _pendingEventCount = 0;
+    _pendingPostCallItems = const [];
+    _callHistory = const [];
+    _masterConfig = const CallingMasterConfig();
+    _autoDialerStatuses = const [];
+    _eligibleLeadsPage = null;
+    _activeDialerSession = null;
+    _activeDialerOffer = null;
+    _autoDialerNeedsProgressReconciliation = false;
     _errorMessage = null;
     _stage = _noticeAcknowledged
         ? CallingOnboardingStage.uninitialized

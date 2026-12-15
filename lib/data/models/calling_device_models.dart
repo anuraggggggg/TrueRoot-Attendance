@@ -1,4 +1,5 @@
 import 'package:trueroot_attendance/data/api/api_exception.dart';
+import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 
 enum CallDirection {
   incoming('INCOMING'),
@@ -17,6 +18,7 @@ enum CallDirection {
 }
 
 enum CallOrigin {
+  autoDialer('AUTO_DIALER'),
   crmManual('CRM_MANUAL'),
   unknown('UNKNOWN');
 
@@ -25,6 +27,9 @@ enum CallOrigin {
 
   static CallOrigin parse(String? raw) {
     final normalized = raw?.trim().toUpperCase() ?? '';
+    if (normalized == 'AUTO_DIALER') {
+      return CallOrigin.autoDialer;
+    }
     if (normalized == 'CRM_MANUAL') {
       return CallOrigin.crmManual;
     }
@@ -250,8 +255,7 @@ class CallingDeviceRegistration {
     if (parsedRegisteredAt == null) {
       throw const ApiException(
         type: ApiExceptionType.badResponse,
-        message:
-            'Device registration response did not include a valid registeredAt timestamp.',
+        message: 'Device registration response did not include a valid registeredAt timestamp.',
       );
     }
 
@@ -343,10 +347,7 @@ class CallingOwnershipConflictException extends ApiException {
     required this.conflict,
     super.statusCode = 409,
     super.body,
-  }) : super(
-         type: ApiExceptionType.badResponse,
-         message: conflict.message,
-       );
+  }) : super(type: ApiExceptionType.badResponse, message: conflict.message);
 
   final CallingOwnershipConflict conflict;
 }
@@ -369,10 +370,14 @@ class CallingSyncEvent {
     int? timeZoneOffsetMinutes,
     this.durationSeconds,
     this.origin = CallOrigin.unknown,
+    this.queueEntryId,
     this.recordingState = CallRecordingState.unsupported,
     this.serverId,
     this.syncedRevision,
     this.pendingSync = true,
+    this.matchStatus = CallMatchStatus.pending,
+    this.matchedLead,
+    this.postCallUpdateState = PostCallUpdateState.none,
     this.metadata = const <String, dynamic>{},
     this.createdAt,
   }) : assert(revision >= 1, 'revision must start at 1'),
@@ -400,6 +405,7 @@ class CallingSyncEvent {
   /// `0` for measured zero duration, `null` when duration is unknown.
   final int? durationSeconds;
   final CallOrigin origin;
+  final String? queueEntryId;
   final CallRecordingState recordingState;
 
   /// Server-assigned record ID returned in batch sync `records`.
@@ -409,6 +415,9 @@ class CallingSyncEvent {
   final int? syncedRevision;
 
   final bool pendingSync;
+  final CallMatchStatus matchStatus;
+  final CallingLeadCandidate? matchedLead;
+  final PostCallUpdateState postCallUpdateState;
   final Map<String, dynamic> metadata;
   final DateTime? createdAt;
 
@@ -436,6 +445,7 @@ class CallingSyncEvent {
     int? durationSeconds,
     bool clearDurationSeconds = false,
     CallOrigin? origin,
+    String? queueEntryId,
     CallRecordingState? recordingState,
     Map<String, dynamic>? metadata,
   }) {
@@ -456,10 +466,14 @@ class CallingSyncEvent {
           ? null
           : (durationSeconds ?? this.durationSeconds),
       origin: origin ?? this.origin,
+      queueEntryId: queueEntryId ?? this.queueEntryId,
       recordingState: recordingState ?? this.recordingState,
       serverId: serverId,
       syncedRevision: syncedRevision,
       pendingSync: true,
+      matchStatus: matchStatus,
+      matchedLead: matchedLead,
+      postCallUpdateState: postCallUpdateState,
       metadata: metadata ?? this.metadata,
       createdAt: createdAt,
     );
@@ -468,6 +482,9 @@ class CallingSyncEvent {
   CallingSyncEvent markSynced({
     required String? serverId,
     required int acknowledgedRevision,
+    CallMatchStatus? matchStatus,
+    CallingLeadCandidate? matchedLead,
+    PostCallUpdateState? postCallUpdateState,
   }) {
     final resolvedServerId = (serverId != null && serverId.trim().isNotEmpty)
         ? serverId.trim()
@@ -490,10 +507,47 @@ class CallingSyncEvent {
       timeZoneOffsetMinutes: timeZoneOffsetMinutes,
       durationSeconds: durationSeconds,
       origin: origin,
+      queueEntryId: queueEntryId,
       recordingState: recordingState,
       serverId: resolvedServerId,
       syncedRevision: highestSynced,
       pendingSync: highestSynced < revision,
+      matchStatus: matchStatus ?? this.matchStatus,
+      matchedLead: matchedLead ?? this.matchedLead,
+      postCallUpdateState: postCallUpdateState ?? this.postCallUpdateState,
+      metadata: metadata,
+      createdAt: createdAt,
+    );
+  }
+
+  CallingSyncEvent withWorkflowUpdate({
+    CallMatchStatus? matchStatus,
+    CallingLeadCandidate? matchedLead,
+    bool clearMatchedLead = false,
+    PostCallUpdateState? postCallUpdateState,
+  }) {
+    return CallingSyncEvent(
+      externalId: externalId,
+      revision: revision,
+      employeeId: employeeId,
+      deviceRegistrationId: deviceRegistrationId,
+      nativeCallId: nativeCallId,
+      phoneNumber: phoneNumber,
+      direction: direction,
+      simSlot: simSlot,
+      connectionState: connectionState,
+      startedAt: startedAt,
+      timeZoneOffsetMinutes: timeZoneOffsetMinutes,
+      durationSeconds: durationSeconds,
+      origin: origin,
+      queueEntryId: queueEntryId,
+      recordingState: recordingState,
+      serverId: serverId,
+      syncedRevision: syncedRevision,
+      pendingSync: pendingSync,
+      matchStatus: matchStatus ?? this.matchStatus,
+      matchedLead: clearMatchedLead ? null : (matchedLead ?? this.matchedLead),
+      postCallUpdateState: postCallUpdateState ?? this.postCallUpdateState,
       metadata: metadata,
       createdAt: createdAt,
     );
@@ -514,6 +568,8 @@ class CallingSyncEvent {
       ),
       'durationSeconds': durationSeconds,
       'origin': origin.wireValue,
+      if (queueEntryId != null && queueEntryId!.trim().isNotEmpty)
+        'queueEntryId': queueEntryId!.trim(),
       'recordingState': recordingState.wireValue,
       if (metadata.isNotEmpty) 'metadata': metadata,
     };
@@ -534,10 +590,15 @@ class CallingSyncEvent {
       'timeZoneOffsetMinutes': timeZoneOffsetMinutes,
       'durationSeconds': durationSeconds,
       'origin': origin.wireValue,
+      if (queueEntryId != null && queueEntryId!.trim().isNotEmpty)
+        'queueEntryId': queueEntryId!.trim(),
       'recordingState': recordingState.wireValue,
       if (serverId != null) 'serverId': serverId,
       if (syncedRevision != null) 'syncedRevision': syncedRevision,
       'pendingSync': pendingSync,
+      'matchStatus': matchStatus.wireValue,
+      if (matchedLead != null) 'matchedLead': matchedLead!.toJson(),
+      'postCallUpdateState': postCallUpdateState.wireValue,
       'metadata': metadata,
       if (createdAt != null) 'createdAt': createdAt!.toUtc().toIso8601String(),
     };
@@ -568,18 +629,27 @@ class CallingSyncEvent {
           (json['timeZoneOffsetMinutes'] as num?)?.toInt() ?? 0,
       durationSeconds: (json['durationSeconds'] as num?)?.toInt(),
       origin: CallOrigin.parse(json['origin']?.toString()),
+      queueEntryId: json['queueEntryId']?.toString(),
       recordingState: CallRecordingState.parse(
         json['recordingState']?.toString(),
       ),
       serverId: json['serverId']?.toString(),
       syncedRevision: (json['syncedRevision'] as num?)?.toInt(),
       pendingSync: json['pendingSync'] != false,
+      matchStatus: CallMatchStatus.parse(json['matchStatus']?.toString()),
+      matchedLead: json['matchedLead'] is Map
+          ? CallingLeadCandidate.fromJson(
+              Map<String, dynamic>.from(json['matchedLead'] as Map),
+            )
+          : null,
+      postCallUpdateState: PostCallUpdateState.parse(
+        json['postCallUpdateState']?.toString(),
+      ),
       metadata: json['metadata'] is Map
           ? Map<String, dynamic>.from(json['metadata'] as Map)
           : const <String, dynamic>{},
-      createdAt: DateTime.tryParse(
-        json['createdAt']?.toString() ?? '',
-      )?.toUtc(),
+      createdAt: DateTime.tryParse(json['createdAt']?.toString() ?? '')
+          ?.toUtc(),
     );
   }
 }
@@ -591,21 +661,107 @@ class CallingBatchSyncRecord {
     required this.externalId,
     required this.id,
     required this.revision,
+    this.matchStatus = CallMatchStatus.pending,
+    this.matchedLead,
+    this.candidates = const <CallingLeadCandidate>[],
+    this.openFollowUps = const <CallingFollowUpSummary>[],
+    this.postCallUpdateRequired = false,
   });
 
   final String externalId;
   final String id;
   final int revision;
+  final CallMatchStatus matchStatus;
+  final CallingLeadCandidate? matchedLead;
+  final List<CallingLeadCandidate> candidates;
+  final List<CallingFollowUpSummary> openFollowUps;
+  final bool postCallUpdateRequired;
 
   factory CallingBatchSyncRecord.fromJson(Map<String, dynamic> json) {
     final externalId =
         _firstNonEmptyString(json, const ['externalId', 'external_id']) ?? '';
-    final id = _firstNonEmptyString(json, const ['id', 'callId', 'call_id']) ?? '';
+    final id =
+        _firstNonEmptyString(json, const ['id', 'callId', 'call_id']) ?? '';
     final revision = (json['revision'] as num?)?.toInt() ?? 1;
+
+    CallingLeadCandidate? matchedLead;
+    if (json['matchedLead'] is Map) {
+      matchedLead = CallingLeadCandidate.fromJson(
+        Map<String, dynamic>.from(json['matchedLead'] as Map),
+      );
+    } else if (json['lead'] is Map) {
+      matchedLead = CallingLeadCandidate.fromJson(
+        Map<String, dynamic>.from(json['lead'] as Map),
+      );
+    } else {
+      final leadId = _firstNonEmptyString(json, const ['leadId', 'lead_id']);
+      if (leadId != null && leadId.isNotEmpty) {
+        matchedLead = CallingLeadCandidate(
+          leadId: leadId,
+          name:
+              _firstNonEmptyString(json, const ['leadName', 'name']) ??
+              'CRM Lead',
+          phone: _firstNonEmptyString(json, const ['phone', 'phoneNumber']),
+        );
+      }
+    }
+    if (matchedLead != null && matchedLead.leadId.isEmpty) {
+      matchedLead = null;
+    }
+
+    final rawCandidates = json['candidates'] ?? json['leads'];
+    final candidates = rawCandidates is List
+        ? rawCandidates
+              .whereType<Map>()
+              .map(
+                (item) => CallingLeadCandidate.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .where((c) => c.leadId.isNotEmpty)
+              .toList(growable: false)
+        : const <CallingLeadCandidate>[];
+
+    final rawFollowUps =
+        json['openFollowUps'] ?? json['followUps'] ?? json['pendingFollowUps'];
+    final followUps = rawFollowUps is List
+        ? rawFollowUps
+              .whereType<Map>()
+              .map(
+                (item) => CallingFollowUpSummary.fromJson(
+                  Map<String, dynamic>.from(item),
+                ),
+              )
+              .where((f) => f.id.isNotEmpty)
+              .toList(growable: false)
+        : const <CallingFollowUpSummary>[];
+
+    var matchStatus = CallMatchStatus.parse(
+      _firstNonEmptyString(json, const ['matchStatus', 'leadMatchStatus']),
+    );
+    if (matchStatus == CallMatchStatus.pending) {
+      if (matchedLead != null) {
+        matchStatus = CallMatchStatus.matched;
+      } else if (candidates.isNotEmpty) {
+        matchStatus = CallMatchStatus.ambiguous;
+      }
+    }
+
+    final postCallUpdateRequired =
+        json['postCallUpdateRequired'] == true ||
+        json['requiresPostCallUpdate'] == true ||
+        matchStatus == CallMatchStatus.matched ||
+        matchStatus == CallMatchStatus.ambiguous;
+
     return CallingBatchSyncRecord(
       externalId: externalId,
       id: id,
       revision: revision < 1 ? 1 : revision,
+      matchStatus: matchStatus,
+      matchedLead: matchedLead,
+      candidates: candidates,
+      openFollowUps: followUps,
+      postCallUpdateRequired: postCallUpdateRequired,
     );
   }
 }
@@ -625,15 +781,16 @@ class CallingBatchSyncResponse {
 
     final rawRecords = container['records'] ?? root['records'];
     if (rawRecords is! List) {
-      return const CallingBatchSyncResponse(records: <CallingBatchSyncRecord>[]);
+      return const CallingBatchSyncResponse(
+        records: <CallingBatchSyncRecord>[],
+      );
     }
 
     final parsed = rawRecords
         .whereType<Map>()
         .map(
-          (item) => CallingBatchSyncRecord.fromJson(
-            Map<String, dynamic>.from(item),
-          ),
+          (item) =>
+              CallingBatchSyncRecord.fromJson(Map<String, dynamic>.from(item)),
         )
         .where((record) => record.externalId.isNotEmpty)
         .toList(growable: false);

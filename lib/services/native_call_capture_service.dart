@@ -263,7 +263,7 @@ class CrmDialerOriginTracker {
       final diff = callTime.difference(attempt.initiatedAt);
       if (diff >= const Duration(seconds: -5) &&
           diff <= matchWindow &&
-          _numbersMatch(attempt.normalizedDigits, digits)) {
+          numbersMatch(attempt.normalizedDigits, digits)) {
         _pendingAttempts.removeAt(i);
         return CallOrigin.crmManual;
       }
@@ -280,16 +280,23 @@ class CrmDialerOriginTracker {
     );
   }
 
-  static String _normalizeDigits(String? phoneNumber) {
+  static String normalizeDigits(String? phoneNumber) {
     if (phoneNumber == null) return '';
     return phoneNumber.replaceAll(RegExp(r'[^0-9]'), '');
   }
 
-  static bool _numbersMatch(String a, String b) {
-    if (a == b) return true;
-    if (a.length >= 10 && b.length >= 10) {
-      return a.substring(a.length - 10) == b.substring(b.length - 10);
+  static bool numbersMatch(String? a, String? b) {
+    final digitsA = normalizeDigits(a);
+    final digitsB = normalizeDigits(b);
+    if (digitsA.isEmpty || digitsB.isEmpty) return false;
+    if (digitsA == digitsB) return true;
+    if (digitsA.length >= 10 && digitsB.length >= 10) {
+      return digitsA.substring(digitsA.length - 10) ==
+          digitsB.substring(digitsB.length - 10);
     }
     return false;
   }
+
+  static String _normalizeDigits(String? phoneNumber) =>
+      normalizeDigits(phoneNumber);
 }

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:trueroot_attendance/screen/attendance_home_shell.dart';
+import 'package:trueroot_attendance/screen/auto_dialer_screen.dart';
 import 'package:trueroot_attendance/screen/calling_device_handoff_screen.dart';
 import 'package:trueroot_attendance/screen/calling_history_screen.dart';
 import 'package:trueroot_attendance/screen/company_call_logging_notice_screen.dart';
@@ -22,6 +23,7 @@ class AppRouter {
   static const String callingDeviceHandoff = '/calling-device-handoff';
   static const String callingHistory = '/calling-history';
   static const String postCallWorkflow = '/post-call-workflow';
+  static const String autoDialer = '/auto-dialer';
   static const String dashboard = '/dashboard';
   static const String leaves = '/my-leave';
   static const String holidays = '/holidays';
@@ -58,6 +60,10 @@ class AppRouter {
       case postCallWorkflow:
         return MaterialPageRoute(
           builder: (_) => const PostCallWorkflowScreen(),
+        );
+      case autoDialer:
+        return MaterialPageRoute(
+          builder: (_) => const AutoDialerScreen(),
         );
       case dashboard:
         return MaterialPageRoute(builder: (_) => const AttendanceHomeShell());

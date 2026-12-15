@@ -10,6 +10,7 @@ import 'package:trueroot_attendance/screen/company_call_logging_notice_screen.da
 import 'package:trueroot_attendance/screen/employee_profile_tab.dart';
 import 'package:trueroot_attendance/screen/leaves_holidays_payslips_screen.dart';
 import 'package:trueroot_attendance/screen/permissions_onboarding_screen.dart';
+import 'package:trueroot_attendance/screen/post_call_workflow_screen.dart';
 import 'package:trueroot_attendance/services/auto_logout_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 import 'package:trueroot_attendance/services/push_notification_service.dart';
@@ -67,6 +68,13 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       context.read<AuthProvider>().checkDailyCutoffAndLogoutIfNeeded();
+      context.read<CallingProvider>().refreshCallingConfigAndPending();
+      final callingProvider = context.read<CallingProvider>();
+      callingProvider.refreshCallingConfigAndPending();
+      if (callingProvider.activeDialerSession != null &&
+          callingProvider.autoDialerNeedsProgressReconciliation) {
+        callingProvider.reconcileSessionBeforeDial();
+      }
     }
   }
 
@@ -88,9 +96,7 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
   @override
   Widget build(BuildContext context) {
     if (_checkingPermissions) {
-      return const Scaffold(
-        body: Center(child: CircularProgressIndicator()),
-      );
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
 
     final callingProvider = context.watch<CallingProvider>();
@@ -140,6 +146,10 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
           );
         },
       );
+    }
+
+    if (callingProvider.needsPostCallWorkflow) {
+      return const PostCallWorkflowScreen();
     }
 
     final pages = [

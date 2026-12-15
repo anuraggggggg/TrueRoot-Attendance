@@ -2,6 +2,7 @@ import 'package:trueroot_attendance/data/api/api_client.dart';
 import 'package:trueroot_attendance/data/api/api_constants.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
+import 'package:trueroot_attendance/data/models/auto_dialer_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 
@@ -289,6 +290,151 @@ class CallingDeviceRepository {
       '/mobile/calling/calls/${Uri.encodeComponent(trimmedCallId)}/update',
       body: request.toJson(),
       requiresAuth: true,
+    );
+  }
+
+  /// Fetches active master statuses via `GET /mobile/calling/statuses`.
+  Future<List<CallingMasterStatusOption>> fetchStatuses() async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/statuses',
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+
+    final raw = response.data;
+    List<dynamic>? list;
+    if (raw is List) {
+      list = raw;
+    } else if (raw is Map) {
+      final map = Map<String, dynamic>.from(raw);
+      final data = map['data'] is Map
+          ? Map<String, dynamic>.from(map['data'] as Map)
+          : map;
+      final candidate =
+          data['statuses'] ??
+          data['items'] ??
+          data['records'] ??
+          map['data'];
+      if (candidate is List) list = candidate;
+    }
+    if (list == null) return const <CallingMasterStatusOption>[];
+    return list
+        .whereType<Map>()
+        .map(
+          (item) => CallingMasterStatusOption.fromJson(
+            Map<String, dynamic>.from(item),
+          ),
+        )
+        .where((s) => s.id.isNotEmpty)
+        .toList(growable: false);
+  }
+
+  /// Previews eligible assigned leads for [statusId] via
+  /// `GET /mobile/calling/eligible?statusId={id}&page=1`.
+  Future<CallingEligibleLeadsPage> fetchEligibleLeads({
+    required String statusId,
+    int page = 1,
+  }) async {
+    final trimmedStatusId = statusId.trim();
+    if (trimmedStatusId.isEmpty) {
+      throw ArgumentError.value(
+        statusId,
+        'statusId',
+        'statusId must not be empty.',
+      );
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/eligible',
+      queryParameters: {'statusId': trimmedStatusId, 'page': page},
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+    return CallingEligibleLeadsPage.fromApiResponse(
+      response.data,
+      statusId: trimmedStatusId,
+      fallbackPage: page,
+    );
+  }
+
+  /// Starts a new Auto-Dialer session via `POST /mobile/calling/sessions`
+  /// passing `{ "statusId": statusId }`.
+  Future<CallingAutoDialerSession> startAutoDialerSession({
+    required String statusId,
+    required String employeeId,
+  }) async {
+    final trimmedStatusId = statusId.trim();
+    if (trimmedStatusId.isEmpty) {
+      throw ArgumentError.value(
+        statusId,
+        'statusId',
+        'statusId must not be empty.',
+      );
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.post(
+      '/mobile/calling/sessions',
+      body: {'statusId': trimmedStatusId},
+      requiresAuth: true,
+    );
+    return CallingAutoDialerSession.fromApiResponse(
+      response.data,
+      statusId: trimmedStatusId,
+      employeeId: employeeId.trim(),
+    );
+  }
+
+  /// Fetches the next Auto-Dialer lead offer via
+  /// `GET /mobile/calling/sessions/{id}/next`.
+  Future<CallingNextOfferResponse> fetchNextAutoDialerOffer({
+    required String sessionId,
+    required String employeeId,
+  }) async {
+    final trimmedId = sessionId.trim();
+    if (trimmedId.isEmpty) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'sessionId must not be empty.',
+      );
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/sessions/${Uri.encodeComponent(trimmedId)}/next',
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+    return CallingNextOfferResponse.fromApiResponse(
+      response.data,
+      sessionId: trimmedId,
+      employeeId: employeeId.trim(),
+    );
+  }
+
+  /// Fetches Auto-Dialer session progress & counts (`WAITING`, `OFFERED`,
+  /// `CALLED`, `SKIPPED`, `INELIGIBLE`, and state `ACTIVE` / `PAUSED` /
+  /// `COMPLETED`) via `GET /mobile/calling/sessions/{id}/progress`.
+  Future<CallingSessionProgress> fetchSessionProgress({
+    required String sessionId,
+  }) async {
+    final trimmedId = sessionId.trim();
+    if (trimmedId.isEmpty) {
+      throw ArgumentError.value(
+        sessionId,
+        'sessionId',
+        'sessionId must not be empty.',
+      );
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/sessions/${Uri.encodeComponent(trimmedId)}/progress',
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+    return CallingSessionProgress.fromApiResponse(
+      response.data,
+      fallbackSessionId: trimmedId,
     );
   }
 
