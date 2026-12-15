@@ -64,8 +64,7 @@ class CallingProvider extends ChangeNotifier {
            MethodChannelNativeCallCaptureGateway(
              isAndroidPlatform: isAndroidPlatform,
            ),
-       _dialerOriginTracker =
-           dialerOriginTracker ?? CrmDialerOriginTracker(),
+       _dialerOriginTracker = dialerOriginTracker ?? CrmDialerOriginTracker(),
        _isAndroidPlatform = isAndroidPlatform ?? (() => Platform.isAndroid);
 
   final CallingLocalStore _localStore;
@@ -340,7 +339,10 @@ class CallingProvider extends ChangeNotifier {
 
   /// Notes a CRM-initiated outgoing dial attempt. Never creates a call record
   /// on its own; only tags an actual captured outgoing call as `CRM_MANUAL`.
-  void registerCrmManualCallAttempt(String phoneNumber, {DateTime? initiatedAt}) {
+  void registerCrmManualCallAttempt(
+    String phoneNumber, {
+    DateTime? initiatedAt,
+  }) {
     _dialerOriginTracker.registerCrmManualCallAttempt(
       phoneNumber: phoneNumber,
       initiatedAt: initiatedAt,

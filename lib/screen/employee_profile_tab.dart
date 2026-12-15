@@ -56,8 +56,8 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
     final raw = response?.data;
     final map = raw is Map
         ? (raw['data'] is Map
-            ? Map<String, dynamic>.from(raw['data'] as Map)
-            : Map<String, dynamic>.from(raw))
+              ? Map<String, dynamic>.from(raw['data'] as Map)
+              : Map<String, dynamic>.from(raw))
         : const <String, dynamic>{};
 
     setState(() {
@@ -110,7 +110,10 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                     const SizedBox(height: 12),
                     Text(_error ?? 'Unable to load profile.'),
                     const SizedBox(height: 12),
-                    ElevatedButton(onPressed: _load, child: const Text('Retry')),
+                    ElevatedButton(
+                      onPressed: _load,
+                      child: const Text('Retry'),
+                    ),
                   ],
                 ),
               ),
@@ -124,9 +127,8 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                   _HeaderCard(
                     profile: _profile!,
                     onEdit: () async {
-                      await Navigator.of(
-                        context,
-                      ).pushNamed(AppRouter.personalSettings);
+                      await Navigator.of(context)
+                          .pushNamed(AppRouter.personalSettings);
                       if (mounted) _load();
                     },
                   ),
@@ -142,9 +144,8 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                     _PermissionsStatusCard(
                       summary: _permissions!,
                       onManage: () async {
-                        await Navigator.of(
-                          context,
-                        ).pushNamed(AppRouter.permissionsSetup);
+                        await Navigator.of(context)
+                            .pushNamed(AppRouter.permissionsSetup);
                         if (mounted) _load();
                       },
                     ),
@@ -153,9 +154,9 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                     width: double.infinity,
                     height: 50,
                     child: OutlinedButton.icon(
-                      onPressed: () => Navigator.of(
-                        context,
-                      ).pushNamed(AppRouter.logoutConfirmation),
+                      onPressed: () =>
+                          Navigator.of(context)
+                              .pushNamed(AppRouter.logoutConfirmation),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: AppColors.error,
                         side: const BorderSide(color: AppColors.error),
@@ -489,6 +490,26 @@ class _CallingDeviceStatusCard extends StatelessWidget {
                 color: AppColors.textSecondary,
               ),
             ),
+            const SizedBox(height: 8),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                if (callingProvider.needsPostCallWorkflow)
+                  TextButton(
+                    onPressed: () =>
+                        Navigator.of(context)
+                            .pushNamed(AppRouter.postCallWorkflow),
+                    child: Text(
+                      'Pending Updates (${callingProvider.pendingPostCallItems.length})',
+                    ),
+                  ),
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(context).pushNamed(AppRouter.callingHistory),
+                  child: const Text('Call History'),
+                ),
+              ],
+            ),
           ] else if (conflict != null) ...[
             Text(
               conflict.message,
@@ -501,9 +522,9 @@ class _CallingDeviceStatusCard extends StatelessWidget {
             Align(
               alignment: Alignment.centerRight,
               child: TextButton(
-                onPressed: () => Navigator.of(
-                  context,
-                ).pushNamed(AppRouter.callingDeviceHandoff),
+                onPressed: () =>
+                    Navigator.of(context)
+                        .pushNamed(AppRouter.callingDeviceHandoff),
                 child: const Text('Resolve Handoff'),
               ),
             ),
@@ -523,9 +544,8 @@ class _CallingDeviceStatusCard extends StatelessWidget {
               child: TextButton(
                 onPressed: () async {
                   if (!callingProvider.noticeAcknowledged) {
-                    await Navigator.of(
-                      context,
-                    ).pushNamed(AppRouter.callingNotice);
+                    await Navigator.of(context)
+                        .pushNamed(AppRouter.callingNotice);
                   } else {
                     await callingProvider.registerDevice();
                   }

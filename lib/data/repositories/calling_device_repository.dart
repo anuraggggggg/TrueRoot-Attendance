@@ -3,6 +3,7 @@ import 'package:trueroot_attendance/data/api/api_constants.dart';
 import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
+import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
 
 class CallingReleaseResult {
   const CallingReleaseResult({
@@ -162,7 +163,9 @@ class CallingDeviceRepository {
     required List<CallingSyncEvent> events,
   }) async {
     if (events.isEmpty) {
-      return const CallingBatchSyncResponse(records: <CallingBatchSyncRecord>[]);
+      return const CallingBatchSyncResponse(
+        records: <CallingBatchSyncRecord>[],
+      );
     }
     if (events.length > maxBatchSize) {
       throw ArgumentError.value(
@@ -198,6 +201,95 @@ class CallingDeviceRepository {
     );
 
     return CallingBatchSyncResponse.fromApiResponse(response.data);
+  }
+
+  /// Reads effective Calling Master configuration (`postCallUpdateMandatory`,
+  /// live master status IDs, and skip policy) via `GET /mobile/calling/config`.
+  Future<CallingMasterConfig> fetchConfig() async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/config',
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+    return CallingMasterConfig.fromApiResponse(response.data);
+  }
+
+  /// Fetches pending post-call updates/matches via `GET /mobile/calling/pending`
+  /// for mandatory mode recovery on app restart/resume.
+  Future<CallingPendingSummaryResponse> fetchPendingCalls() async {
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.get(
+      '/mobile/calling/pending',
+      headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
+      requiresAuth: true,
+    );
+    return CallingPendingSummaryResponse.fromApiResponse(response.data);
+  }
+
+  /// Fetches visible candidate leads for an ambiguous call via
+  /// `POST /mobile/calling/calls/{id}/match` with an empty body `{}`.
+  Future<CallingMatchResponse> fetchMatchCandidates({
+    required String callId,
+  }) async {
+    final trimmedId = callId.trim();
+    if (trimmedId.isEmpty) {
+      throw ArgumentError.value(callId, 'callId', 'callId must not be empty.');
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.post(
+      '/mobile/calling/calls/${Uri.encodeComponent(trimmedId)}/match',
+      body: const <String, dynamic>{},
+      requiresAuth: true,
+    );
+    return CallingMatchResponse.fromApiResponse(
+      response.data,
+      fallbackCallId: trimmedId,
+    );
+  }
+
+  /// Submits the employee's explicit lead selection for an ambiguous call via
+  /// `POST /mobile/calling/calls/{id}/match` with `{ "leadId": "<selected_id>" }`.
+  Future<CallingMatchResponse> confirmLeadMatch({
+    required String callId,
+    required String leadId,
+  }) async {
+    final trimmedCallId = callId.trim();
+    final trimmedLeadId = leadId.trim();
+    if (trimmedCallId.isEmpty) {
+      throw ArgumentError.value(callId, 'callId', 'callId must not be empty.');
+    }
+    if (trimmedLeadId.isEmpty) {
+      throw ArgumentError.value(leadId, 'leadId', 'leadId must not be empty.');
+    }
+    await _ensureAuthenticatedToken();
+    final response = await _apiClient.post(
+      '/mobile/calling/calls/${Uri.encodeComponent(trimmedCallId)}/match',
+      body: {'leadId': trimmedLeadId},
+      requiresAuth: true,
+    );
+    return CallingMatchResponse.fromApiResponse(
+      response.data,
+      fallbackCallId: trimmedCallId,
+    );
+  }
+
+  /// Submits the post-call CRM status/follow-up update or explicit skip via
+  /// `POST /mobile/calling/calls/{id}/update`.
+  Future<void> submitPostCallUpdate({
+    required String callId,
+    required PostCallUpdateRequest request,
+  }) async {
+    final trimmedCallId = callId.trim();
+    if (trimmedCallId.isEmpty) {
+      throw ArgumentError.value(callId, 'callId', 'callId must not be empty.');
+    }
+    await _ensureAuthenticatedToken();
+    await _apiClient.post(
+      '/mobile/calling/calls/${Uri.encodeComponent(trimmedCallId)}/update',
+      body: request.toJson(),
+      requiresAuth: true,
+    );
   }
 
   static bool _isOwnershipConflict(ApiException error) {
