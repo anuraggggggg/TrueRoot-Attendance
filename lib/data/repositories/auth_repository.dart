@@ -1,7 +1,12 @@
+import 'dart:io';
+
 import 'package:trueroot_attendance/data/api/api_client.dart';
+import 'package:trueroot_attendance/data/api/api_debugger.dart';
+import 'package:trueroot_attendance/data/api/api_exception.dart';
 import 'package:trueroot_attendance/data/local/auth_token_store.dart';
 import 'package:trueroot_attendance/data/models/api_response.dart';
 import 'package:trueroot_attendance/data/models/auth_models.dart';
+import 'package:trueroot_attendance/services/device_identity_service.dart';
 
 class AuthRepository {
   AuthRepository({ApiClient? apiClient, AuthTokenStore? tokenStore})
@@ -94,6 +99,61 @@ class AuthRepository {
       return await _apiClient.post('/auth/logout');
     } finally {
       await _tokenStore.clear();
+    }
+  }
+
+  /// Registers and binds this phone's persistent attendance device UUID via
+  /// `POST /attendance/app/device/register`. Throws [ApiException] if the
+  /// request fails or the server returns a status other than `BOUND`.
+  Future<void> registerAttendanceDevice({String? accessToken}) async {
+    final identity = await DeviceIdentityService.instance.getIdentity();
+    final storedToken = await _tokenStore.getAccessToken();
+    final fallbackToken = accessToken?.trim();
+    final needsExplicitAuth =
+        (storedToken == null || storedToken.isEmpty) &&
+        fallbackToken != null &&
+        fallbackToken.isNotEmpty;
+
+    final response = await _apiClient.post(
+      '/attendance/app/device/register',
+      headers: needsExplicitAuth
+          ? {HttpHeaders.authorizationHeader: 'Bearer $fallbackToken'}
+          : null,
+      body: {
+        'deviceId': identity.deviceId,
+        'platform': identity.platform == 'IOS' ? 'IOS' : 'ANDROID',
+        'appVersion': identity.appVersion,
+      },
+    );
+
+    String? status;
+    String? message;
+    final raw = response.data;
+    if (raw is Map) {
+      final map = Map<String, dynamic>.from(raw);
+      final nested = map['data'] is Map
+          ? Map<String, dynamic>.from(map['data'] as Map)
+          : null;
+      status = (map['status'] ?? nested?['status'])
+          ?.toString()
+          .trim()
+          .toUpperCase();
+      message = (map['message'] ?? nested?['message'])?.toString().trim();
+    }
+
+    ApiDebugger.log(
+      '⬅️ POST /attendance/app/device/register -> ${response.statusCode}, "status": "${status ?? ''}"',
+    );
+
+    if (status != 'BOUND') {
+      throw ApiException(
+        type: ApiExceptionType.forbidden,
+        statusCode: response.statusCode,
+        message: (message != null && message.isNotEmpty)
+            ? message
+            : 'This account is linked to another phone. HR must reset your device binding.',
+        body: raw,
+      );
     }
   }
 
