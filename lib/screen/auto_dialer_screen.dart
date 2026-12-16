@@ -168,9 +168,9 @@ class _AutoDialerScreenState extends State<AutoDialerScreen> {
                 margin: EdgeInsets.only(bottom: 12.h),
                 padding: EdgeInsets.all(12.r),
                 decoration: BoxDecoration(
-                  color: Colors.red.shade50,
+                  color: AppColors.errorSoft,
                   borderRadius: BorderRadius.circular(12.r),
-                  border: Border.all(color: Colors.red.shade200),
+                  border: Border.all(color: AppColors.errorBorder),
                 ),
                 child: Text(
                   calling.isHaltedByForbidden
@@ -180,7 +180,7 @@ class _AutoDialerScreenState extends State<AutoDialerScreen> {
                   style: GoogleFonts.inter(
                     fontSize: 12.sp,
                     fontWeight: FontWeight.w600,
-                    color: Colors.red.shade900,
+                    color: AppColors.error,
                   ),
                 ),
               ),

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:trueroot_attendance/core/theme/app_colors.dart';
 import 'package:trueroot_attendance/data/models/calling_analytics_models.dart';
 import 'package:trueroot_attendance/data/models/calling_device_models.dart';
 import 'package:trueroot_attendance/data/models/calling_workflow_models.dart';
@@ -527,7 +528,7 @@ class _RemoteCallHistoryCard extends StatelessWidget {
                   isIncoming
                       ? Icons.call_received_rounded
                       : Icons.call_made_rounded,
-                  color: isIncoming ? Colors.green : Colors.blue,
+                  color: isIncoming ? AppColors.success : AppColors.primaryBlue,
                   size: 20,
                 ),
                 const SizedBox(width: 8),
