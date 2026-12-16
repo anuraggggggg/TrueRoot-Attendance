@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:trueroot_attendance/app_config.dart';
 import 'package:uuid/uuid.dart';
 
 class DeviceIdentity {
@@ -43,7 +44,7 @@ class DeviceIdentityService {
 
   static final DeviceIdentityService instance = DeviceIdentityService._();
 
-  static const String _deviceIdStorageKey = 'trueroot_attendance_device_id';
+  static const String _deviceIdStorageKey = 'attendance_device_id';
   static const FlutterSecureStorage _secureStorage = FlutterSecureStorage();
   static const Uuid _uuid = Uuid();
 
@@ -52,6 +53,26 @@ class DeviceIdentityService {
   @visibleForTesting
   void setTestIdentity(DeviceIdentity? identity) {
     _cached = identity;
+  }
+
+  /// Returns the persistent attendance device UUID stored in secure storage
+  /// (never deleted on logout).
+  Future<String> attendanceDeviceId() async {
+    final identity = await getIdentity();
+    return identity.deviceId;
+  }
+
+  /// Returns the standard headers required for attendance device registration,
+  /// punch-in, and punch-out requests.
+  Future<Map<String, String>> attendanceHeaders(String token) async {
+    final identity = await getIdentity();
+    return {
+      'Authorization': 'Bearer $token',
+      'Content-Type': 'application/json',
+      'X-Client-App': AppConfig.clientAppHeader,
+      'X-Device-Id': identity.deviceId,
+      'X-App-Version': identity.appVersion,
+    };
   }
 
   Future<DeviceIdentity> getIdentity() async {
@@ -67,11 +88,14 @@ class DeviceIdentityService {
 
     final deviceInfo = DeviceInfoPlugin();
 
-    var platform = Platform.operatingSystem.toUpperCase();
+    var platform = Platform.isIOS
+        ? 'IOS'
+        : Platform.isAndroid
+        ? 'ANDROID'
+        : Platform.operatingSystem.toUpperCase();
     var deviceName = 'Mobile Device';
     var deviceModel = 'Unknown';
     var osVersion = Platform.operatingSystemVersion;
-    String? hardwareId;
 
     try {
       if (Platform.isAndroid) {
@@ -80,27 +104,19 @@ class DeviceIdentityService {
         deviceName = '${android.manufacturer} ${android.model}'.trim();
         deviceModel = android.model;
         osVersion = 'Android ${android.version.release}';
-        final candidate = android.id.trim();
-        if (candidate.isNotEmpty) {
-          hardwareId = candidate;
-        }
       } else if (Platform.isIOS) {
         final ios = await deviceInfo.iosInfo;
         platform = 'IOS';
         deviceName = ios.name.trim().isNotEmpty ? ios.name.trim() : ios.model;
         deviceModel = ios.utsname.machine;
         osVersion = '${ios.systemName} ${ios.systemVersion}';
-        final candidate = ios.identifierForVendor?.trim();
-        if (candidate != null && candidate.isNotEmpty) {
-          hardwareId = candidate;
-        }
       } else {
         deviceName = Platform.localHostname;
         deviceModel = Platform.operatingSystem;
       }
     } catch (_) {}
 
-    final resolvedId = await _resolveOrPersistDeviceId(hardwareId);
+    final resolvedId = await _resolveOrPersistDeviceId();
     _cached = DeviceIdentity(
       deviceId: resolvedId,
       platform: platform,
@@ -112,7 +128,7 @@ class DeviceIdentityService {
     return _cached!;
   }
 
-  Future<String> _resolveOrPersistDeviceId(String? hardwareId) async {
+  Future<String> _resolveOrPersistDeviceId() async {
     try {
       final existing = await _secureStorage.read(key: _deviceIdStorageKey);
       if (existing != null && existing.trim().isNotEmpty) {
@@ -132,9 +148,7 @@ class DeviceIdentityService {
       return prefExisting.trim();
     }
 
-    final created = (hardwareId != null && hardwareId.isNotEmpty)
-        ? '$hardwareId-${_uuid.v4().substring(0, 8)}'
-        : _uuid.v4();
+    final created = _uuid.v4();
     try {
       await _secureStorage.write(key: _deviceIdStorageKey, value: created);
     } catch (_) {}
