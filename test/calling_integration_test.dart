@@ -608,6 +608,13 @@ void main() {
             );
           }
           if (request.method == 'POST' &&
+              request.url.path.endsWith('/attendance/app/device/register')) {
+            return http.Response(
+              jsonEncode({'status': 'BOUND'}),
+              201,
+            );
+          }
+          if (request.method == 'POST' &&
               request.url.path.endsWith('/mobile/calling/devices/dev-active-1/calls')) {
             expect(request.headers['authorization'], 'Bearer jwt-active');
             final body = jsonDecode(request.body) as Map<String, dynamic>;
@@ -739,6 +746,12 @@ void main() {
                 'user': {'id': 'u1', 'employeeId': 'emp-1', 'role': 'telecaller'},
               }),
               200,
+            );
+          }
+          if (request.url.path.endsWith('/attendance/app/device/register')) {
+            return http.Response(
+              jsonEncode({'status': 'BOUND'}),
+              201,
             );
           }
           if (request.url.path.endsWith('/mobile/calling/devices/dev-emp1/calls')) {
