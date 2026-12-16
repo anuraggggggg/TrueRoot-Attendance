@@ -114,8 +114,22 @@ class _AttendanceDashboardTabState extends State<AttendanceDashboardTab> {
     if (imagePath == null) return;
 
     setState(() => _actionLoading = true);
+    final authProvider = context.read<AuthProvider>();
     final uploadProvider = context.read<UploadProvider>();
     final attendanceProvider = context.read<AttendanceProvider>();
+
+    if (!authProvider.isAttendanceDeviceRegistered) {
+      final registered = await authProvider.ensureAttendanceDeviceRegistered();
+      if (!mounted) return;
+      if (!registered) {
+        setState(() => _actionLoading = false);
+        _showMessage(
+          authProvider.error ??
+              'Unable to register this phone for attendance. Please try again.',
+        );
+        return;
+      }
+    }
 
     final locationResult =
         await const AttendanceLocationService().currentPunchLocation();
