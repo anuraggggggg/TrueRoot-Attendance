@@ -29,11 +29,13 @@ class AuthProvider extends ApiProviderBase {
   String? _autoLogoutNotice;
   OtpChallenge? _otpChallenge;
   LoginRequest? _pendingLoginRequest;
+  bool _attendanceDeviceRegistered = false;
 
   UserRole get role => _role;
   AuthSession? get session => _session;
   OtpChallenge? get otpChallenge => _otpChallenge;
   bool get isAuthenticated => _session?.hasTokens ?? false;
+  bool get isAttendanceDeviceRegistered => _attendanceDeviceRegistered;
   bool get requiresOtp => _otpChallenge != null;
   String? get loginError => _loginValidationError ?? error;
   String? get logoutError => _logoutError ?? error;
@@ -130,7 +132,14 @@ class AuthProvider extends ApiProviderBase {
       identity: identity,
     );
 
-    final response = await runApiRequest(() => _repository.login(request));
+    final response = await runApiRequest(() async {
+      final loginResponse = await _repository.login(request);
+      final session = loginResponse.data;
+      if (!session.requiresOtp && session.hasTokens) {
+        await _registerAttendanceDeviceForLogin(session);
+      }
+      return loginResponse;
+    });
     final session = response?.data;
     if (session == null) {
       notifyListeners();
@@ -173,8 +182,8 @@ class AuthProvider extends ApiProviderBase {
     }
 
     final identity = await DeviceIdentityService.instance.getIdentity();
-    final response = await runApiRequest(
-      () => _repository.verifyOtp(
+    final response = await runApiRequest(() async {
+      final verifyResponse = await _repository.verifyOtp(
         VerifyOtpRequest(
           identifier: identifier,
           otp: otp.trim(),
@@ -182,8 +191,13 @@ class AuthProvider extends ApiProviderBase {
           deviceName: identity.deviceName,
           platform: identity.platform,
         ),
-      ),
-    );
+      );
+      final session = verifyResponse.data;
+      if (session.hasTokens) {
+        await _registerAttendanceDeviceForLogin(session);
+      }
+      return verifyResponse;
+    });
     final session = response?.data;
     if (session == null || !session.hasTokens) {
       notifyListeners();
@@ -205,7 +219,14 @@ class AuthProvider extends ApiProviderBase {
       return null;
     }
 
-    final response = await runApiRequest(() => _repository.resendOtp(pending));
+    final response = await runApiRequest(() async {
+      final resendResponse = await _repository.resendOtp(pending);
+      final session = resendResponse.data;
+      if (!session.requiresOtp && session.hasTokens) {
+        await _registerAttendanceDeviceForLogin(session);
+      }
+      return resendResponse;
+    });
     final session = response?.data;
     if (session == null) {
       notifyListeners();
@@ -263,6 +284,32 @@ class AuthProvider extends ApiProviderBase {
       deviceName: identity.deviceName,
       platform: identity.platform,
     );
+  }
+
+  Future<void> _registerAttendanceDeviceForLogin(AuthSession session) async {
+    try {
+      await _repository.registerAttendanceDevice(
+        accessToken: session.accessToken,
+      );
+      _attendanceDeviceRegistered = true;
+    } catch (_) {
+      _attendanceDeviceRegistered = false;
+      await _repository.clearSession();
+      rethrow;
+    }
+  }
+
+  Future<bool> ensureAttendanceDeviceRegistered() async {
+    if (_attendanceDeviceRegistered) return true;
+    if (!isAuthenticated) return false;
+    final result = await runApiRequest(() async {
+      await _repository.registerAttendanceDevice(
+        accessToken: _session?.accessToken,
+      );
+      _attendanceDeviceRegistered = true;
+      return const ApiResponse<bool>(statusCode: 200, data: true);
+    });
+    return result?.data ?? false;
   }
 
   Future<void> _completeAuthenticatedSession(AuthSession session) async {
@@ -337,6 +384,27 @@ class AuthProvider extends ApiProviderBase {
       await clearSession();
       return;
     }
+
+    final activeToken = _session?.accessToken ?? token;
+    try {
+      await _repository.registerAttendanceDevice(accessToken: activeToken);
+      _attendanceDeviceRegistered = true;
+    } on ApiException catch (e) {
+      _attendanceDeviceRegistered = false;
+      if (e.statusCode == 401 ||
+          e.statusCode == 403 ||
+          e.statusCode == 409 ||
+          e.type == ApiExceptionType.unauthorized ||
+          e.type == ApiExceptionType.forbidden ||
+          e.type == ApiExceptionType.conflict) {
+        _autoLogoutNotice = e.message;
+        await clearSession();
+        return;
+      }
+    } catch (_) {
+      _attendanceDeviceRegistered = false;
+    }
+
     notifyListeners();
   }
 
@@ -382,6 +450,7 @@ class AuthProvider extends ApiProviderBase {
     _session = null;
     _otpChallenge = null;
     _pendingLoginRequest = null;
+    _attendanceDeviceRegistered = false;
     notifyListeners();
     return response;
   }
@@ -392,6 +461,7 @@ class AuthProvider extends ApiProviderBase {
     _session = null;
     _otpChallenge = null;
     _pendingLoginRequest = null;
+    _attendanceDeviceRegistered = false;
     notifyListeners();
   }
 
