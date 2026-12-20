@@ -56,6 +56,9 @@ class ApiDebugger {
     debugPrint(
       '⬅️ $method $uri -> $statusCode (${duration.inMilliseconds}ms)$retryTag',
     );
+    if (responseBody != null && responseBody.isNotEmpty) {
+      debugPrint('   response=$responseBody');
+    }
   }
 
   static void logTimeout({

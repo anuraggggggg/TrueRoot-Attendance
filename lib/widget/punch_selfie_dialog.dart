@@ -81,8 +81,7 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
           setState(() {
             _isCameraLoading = false;
             _permissionDenied = true;
-            _error =
-                'Camera permission is disabled. Open device Settings to allow Camera access.';
+            _error = 'Camera permission is disabled. Open device Settings to allow Camera access.';
           });
         }
         return;
@@ -320,7 +319,7 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                                       children: [
                                         Icon(
                                           Icons.cameraswitch_rounded,
-                                          size: 18.sp,
+                                        size: 18.sp,
                                           color: AppColors.white,
                                         ),
                                         SizedBox(width: 6.w),
@@ -371,8 +370,7 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                         const _SelfieTip(
                           icon: Icons.camera_alt_outlined,
                           title: 'Capture a clear photo',
-                          description:
-                              'Use the back or front camera in a well-lit area to capture the property clearly.',
+                          description: 'Use the back or front camera in a well-lit area to capture the property clearly.',
                         ),
                         if (_error != null) ...[
                           SizedBox(height: 12.h),
@@ -438,9 +436,7 @@ class _PunchInSelfieDialogState extends State<PunchInSelfieDialog>
                                 )
                               : const Icon(Icons.camera_alt_outlined),
                           label: Text(
-                            _preview == null
-                                ? 'Capture photo'
-                                : 'Retake photo',
+                            _preview == null ? 'Capture photo' : 'Retake photo',
                           ),
                         ),
                         SizedBox(height: 10.h),
