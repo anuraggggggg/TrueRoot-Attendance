@@ -4,10 +4,8 @@ import 'package:provider/provider.dart';
 import 'package:trueroot_attendance/core/theme/app_colors.dart';
 import 'package:trueroot_attendance/data/models/user_profile_model.dart';
 import 'package:trueroot_attendance/provider/auth_provider.dart';
-import 'package:trueroot_attendance/provider/calling_provider.dart';
 import 'package:trueroot_attendance/provider/employee_provider.dart';
 import 'package:trueroot_attendance/router/app_router.dart';
-import 'package:trueroot_attendance/services/device_identity_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 import 'package:trueroot_attendance/widget/app_loading.dart';
 
@@ -20,7 +18,6 @@ class EmployeeProfileTab extends StatefulWidget {
 
 class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
   UserProfileModel? _profile;
-  DeviceIdentity? _deviceIdentity;
   AppPermissionSummary? _permissions;
   bool _loading = true;
   String? _error;
@@ -44,14 +41,12 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
       employeeId == null || employeeId.isEmpty
           ? employeeProvider.fetchCurrentEmployee()
           : employeeProvider.fetchEmployee(employeeId),
-      DeviceIdentityService.instance.getIdentity(),
       PermissionOnboardingService.instance.checkAll(),
     ]);
 
     if (!mounted) return;
     final response = results[0] as dynamic;
-    final identity = results[1] as DeviceIdentity;
-    final permissions = results[2] as AppPermissionSummary;
+    final permissions = results[1] as AppPermissionSummary;
 
     final raw = response?.data;
     final map = raw is Map
@@ -61,7 +56,6 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
         : const <String, dynamic>{};
 
     setState(() {
-      _deviceIdentity = identity;
       _permissions = permissions;
       _loading = false;
       if (map.isEmpty) {
@@ -134,11 +128,6 @@ class _EmployeeProfileTabState extends State<EmployeeProfileTab> {
                   ),
                   const SizedBox(height: 16),
                   _InfoCard(profile: _profile!),
-                  const SizedBox(height: 16),
-                  if (_deviceIdentity != null)
-                    _DeviceRegistrationCard(identity: _deviceIdentity!),
-                  const SizedBox(height: 16),
-                  const _CallingDeviceStatusCard(),
                   const SizedBox(height: 16),
                   if (_permissions != null)
                     _PermissionsStatusCard(
@@ -342,242 +331,6 @@ class _InfoCard extends StatelessWidget {
                 ],
               ),
             ),
-        ],
-      ),
-    );
-  }
-}
-
-class _DeviceRegistrationCard extends StatelessWidget {
-  const _DeviceRegistrationCard({required this.identity});
-
-  final DeviceIdentity identity;
-
-  @override
-  Widget build(BuildContext context) {
-    return _Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.smartphone_outlined,
-                color: AppColors.primaryBlue,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Registered Device (One-Phone Policy)',
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Text(
-            'Device: ${identity.deviceName} (${identity.osVersion})',
-            style: GoogleFonts.inter(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: AppColors.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Device ID: ${identity.deviceId}',
-            style: GoogleFonts.inter(
-              fontSize: 11.5,
-              color: AppColors.textSecondary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _CallingDeviceStatusCard extends StatelessWidget {
-  const _CallingDeviceStatusCard();
-
-  @override
-  Widget build(BuildContext context) {
-    final callingProvider = context.watch<CallingProvider>();
-    final registration = callingProvider.activeRegistration;
-    final conflict = callingProvider.ownershipConflict;
-
-    final String statusText;
-    final Color statusColor;
-    if (conflict != null) {
-      statusText = 'Handoff Required';
-      statusColor = AppColors.secondaryOrange;
-    } else if (registration != null) {
-      statusText = 'Registered';
-      statusColor = AppColors.success;
-    } else if (!callingProvider.noticeAcknowledged) {
-      statusText = 'Notice Required';
-      statusColor = AppColors.secondaryOrange;
-    } else {
-      statusText = 'Not Registered';
-      statusColor = AppColors.textSecondary;
-    }
-
-    return _Card(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(
-                Icons.phone_in_talk_outlined,
-                color: AppColors.primaryBlue,
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'CRM Calling Integration',
-                  style: GoogleFonts.inter(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w800,
-                    color: AppColors.textPrimary,
-                  ),
-                ),
-              ),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                decoration: BoxDecoration(
-                  color: statusColor.withValues(alpha: .12),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  statusText,
-                  style: GoogleFonts.inter(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: statusColor,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          if (registration != null) ...[
-            Text(
-              'Calling Device ID: ${registration.deviceId}',
-              style: GoogleFonts.inter(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: AppColors.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Registered At: ${registration.registeredAt.toLocal()}',
-              style: GoogleFonts.inter(
-                fontSize: 11.5,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Pending Sync Events: ${callingProvider.pendingEventCount}',
-              style: GoogleFonts.inter(
-                fontSize: 11.5,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              alignment: WrapAlignment.end,
-              spacing: 4,
-              children: [
-                if (callingProvider.needsPostCallWorkflow)
-                  TextButton(
-                    onPressed: () =>
-                        Navigator.of(context)
-                            .pushNamed(AppRouter.postCallWorkflow),
-                    child: Text(
-                      'Pending (${callingProvider.pendingPostCallItems.length})',
-                    ),
-                  ),
-                if (callingProvider.canSyncCalls)
-                  TextButton(
-                    onPressed: callingProvider.isBusy
-                        ? null
-                        : () => callingProvider.captureCallLogsAndSync(),
-                    child: const Text('Sync Now'),
-                  ),
-                TextButton(
-                  onPressed: () =>
-                      Navigator.of(context).pushNamed(AppRouter.autoDialer),
-                  child: const Text('Auto-Dialer'),
-                ),
-                if (callingProvider.canViewCallHistory)
-                  TextButton(
-                    onPressed: () =>
-                        Navigator.of(context).pushNamed(AppRouter.callingHistory),
-                    child: const Text('Call History'),
-                  ),
-                if (callingProvider.canViewCallPerformance)
-                  TextButton(
-                    onPressed: () => Navigator.of(context)
-                        .pushNamed(AppRouter.callingPerformance),
-                    child: const Text('Performance'),
-                  ),
-              ],
-            ),
-          ] else if (conflict != null) ...[
-            Text(
-              conflict.message,
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () =>
-                    Navigator.of(context)
-                        .pushNamed(AppRouter.callingDeviceHandoff),
-                child: const Text('Resolve Handoff'),
-              ),
-            ),
-          ] else ...[
-            Text(
-              callingProvider.noticeAcknowledged
-                  ? 'Installation ID ready. Complete device registration to enable CRM call sync.'
-                  : 'Acknowledge the mandatory company-phone call-logging notice to enable CRM call sync.',
-              style: GoogleFonts.inter(
-                fontSize: 12,
-                color: AppColors.textSecondary,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Align(
-              alignment: Alignment.centerRight,
-              child: TextButton(
-                onPressed: () async {
-                  if (!callingProvider.noticeAcknowledged) {
-                    await Navigator.of(context)
-                        .pushNamed(AppRouter.callingNotice);
-                  } else {
-                    await callingProvider.registerDevice();
-                  }
-                },
-                child: Text(
-                  callingProvider.noticeAcknowledged
-                      ? 'Register Device'
-                      : 'Review Notice',
-                ),
-              ),
-            ),
-          ],
         ],
       ),
     );
