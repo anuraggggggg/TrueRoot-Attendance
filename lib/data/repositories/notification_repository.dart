@@ -5,6 +5,8 @@ class NotificationRepository {
   NotificationRepository({ApiClient? apiClient})
     : _apiClient = apiClient ?? ApiClient();
 
+  static const String attendanceCategory = 'attendance';
+
   final ApiClient _apiClient;
 
   Future<ApiResponse<dynamic>> listNotifications({
@@ -14,7 +16,12 @@ class NotificationRepository {
   }) {
     return _apiClient.get(
       '/notifications',
-      queryParameters: {'page': page, 'limit': limit, 'unreadOnly': unreadOnly},
+      queryParameters: {
+        'category': attendanceCategory,
+        'page': page,
+        'limit': limit,
+        'unreadOnly': unreadOnly,
+      },
       headers: const {'Cache-Control': 'no-cache', 'Pragma': 'no-cache'},
     );
   }

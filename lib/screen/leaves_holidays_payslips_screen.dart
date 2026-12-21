@@ -75,7 +75,9 @@ class _LeavesHolidaysPayslipsScreenState
     final employeeId = context.read<AuthProvider>().currentEmployeeId;
     final provider = context.read<AttendanceProvider>();
     final response = await provider.fetchLeaves(
-      employeeId: (employeeId == null || employeeId.isEmpty) ? null : employeeId,
+      employeeId: (employeeId == null || employeeId.isEmpty)
+          ? null
+          : employeeId,
     );
     if (!mounted) return;
     setState(() {
@@ -303,7 +305,13 @@ class _LeavesListTab extends StatelessWidget {
                   details: [
                     (
                       'From',
-                      _date(_read(data, const ['dateFrom', 'startDate', 'from'], '')),
+                      _date(
+                        _read(data, const [
+                          'dateFrom',
+                          'startDate',
+                          'from',
+                        ], ''),
+                      ),
                     ),
                     (
                       'To',
@@ -323,9 +331,7 @@ class _LeavesListTab extends StatelessWidget {
                             label: const Text('Cancel Request'),
                             style: OutlinedButton.styleFrom(
                               foregroundColor: AppColors.error,
-                              side: const BorderSide(
-                                color: AppColors.error,
-                              ),
+                              side: const BorderSide(color: AppColors.error),
                             ),
                           ),
                         )
@@ -434,16 +440,18 @@ class _HolidaysListTab extends StatelessWidget {
                                 (
                                   'Date',
                                   _date(
-                                    _read(data, const ['date', 'holidayDate'], ''),
+                                    _read(data, const [
+                                      'date',
+                                      'holidayDate',
+                                    ], ''),
                                   ),
                                 ),
                                 (
                                   'Details',
-                                  _read(
-                                    data,
-                                    const ['description', 'notes'],
-                                    '—',
-                                  ),
+                                  _read(data, const [
+                                    'description',
+                                    'notes',
+                                  ], '—'),
                                 ),
                               ],
                             );
@@ -525,7 +533,10 @@ class _PayslipsListTab extends StatelessWidget {
                     (
                       'Deductions',
                       _money(
-                        _read(data, const ['deductions', 'totalDeductions'], ''),
+                        _read(data, const [
+                          'deductions',
+                          'totalDeductions',
+                        ], ''),
                       ),
                     ),
                     (
@@ -540,11 +551,16 @@ class _PayslipsListTab extends StatelessWidget {
                       Expanded(
                         child: OutlinedButton.icon(
                           onPressed: () => _openPayslipPdf(context, data),
-                          icon: Icon(Icons.picture_as_pdf_outlined, size: 18.sp),
+                          icon: Icon(
+                            Icons.picture_as_pdf_outlined,
+                            size: 18.sp,
+                          ),
                           label: const Text('View PDF'),
                           style: OutlinedButton.styleFrom(
                             foregroundColor: AppColors.primaryBlue,
-                            side: const BorderSide(color: AppColors.primaryBlue),
+                            side: const BorderSide(
+                              color: AppColors.primaryBlue,
+                            ),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(10.r),
                             ),
@@ -617,9 +633,7 @@ class _PayslipsListTab extends StatelessWidget {
       return;
     }
     await SharePlus.instance.share(
-      ShareParams(
-        text: '${_payslipTitle(data)} Payslip: ${uri.toString()}',
-      ),
+      ShareParams(text: '${_payslipTitle(data)} Payslip: ${uri.toString()}'),
     );
   }
 }
@@ -726,10 +740,19 @@ class _ApplyLeaveSheetState extends State<_ApplyLeaveSheet> {
                   border: OutlineInputBorder(),
                 ),
                 items: const [
-                  DropdownMenuItem(value: 'CASUAL', child: Text('Casual Leave')),
+                  DropdownMenuItem(
+                    value: 'CASUAL',
+                    child: Text('Casual Leave'),
+                  ),
                   DropdownMenuItem(value: 'SICK', child: Text('Sick Leave')),
-                  DropdownMenuItem(value: 'EARNED', child: Text('Earned Leave')),
-                  DropdownMenuItem(value: 'UNPAID', child: Text('Unpaid Leave')),
+                  DropdownMenuItem(
+                    value: 'EARNED',
+                    child: Text('Earned Leave'),
+                  ),
+                  DropdownMenuItem(
+                    value: 'UNPAID',
+                    child: Text('Unpaid Leave'),
+                  ),
                 ],
                 onChanged: (value) {
                   if (value != null) setState(() => _leaveType = value);

@@ -1,7 +1,12 @@
+import 'dart:convert';
+
 import 'package:flutter/foundation.dart';
 
 class ApiDebugger {
   const ApiDebugger._();
+
+  static const int _maxLogLineLength = 800;
+  static const JsonEncoder _prettyJson = JsonEncoder.withIndent('  ');
 
   static void log(String message) {
     if (kDebugMode) {
@@ -57,7 +62,31 @@ class ApiDebugger {
       '⬅️ $method $uri -> $statusCode (${duration.inMilliseconds}ms)$retryTag',
     );
     if (responseBody != null && responseBody.isNotEmpty) {
-      debugPrint('   response=$responseBody');
+      _logFormattedBody('response', responseBody);
+    }
+  }
+
+  static void _logFormattedBody(String label, String body) {
+    var formatted = body;
+    try {
+      final decoded = jsonDecode(body);
+      formatted = _prettyJson.convert(decoded);
+    } catch (_) {
+      // Fall back to raw body when it is not valid JSON.
+    }
+
+    debugPrint('   $label:');
+    for (final line in formatted.split('\n')) {
+      if (line.length <= _maxLogLineLength) {
+        debugPrint('   $line');
+      } else {
+        for (var i = 0; i < line.length; i += _maxLogLineLength) {
+          final end = (i + _maxLogLineLength < line.length)
+              ? i + _maxLogLineLength
+              : line.length;
+          debugPrint('   ${line.substring(i, end)}');
+        }
+      }
     }
   }
 
