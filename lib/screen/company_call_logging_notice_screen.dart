@@ -43,9 +43,8 @@ class _CompanyCallLoggingNoticeScreenState
         if (widget.onCompleted != null) {
           widget.onCompleted!();
         } else {
-          await Navigator.of(
-            context,
-          ).pushReplacementNamed(AppRouter.callingDeviceHandoff);
+          await Navigator.of(context)
+              .pushReplacementNamed(AppRouter.callingDeviceHandoff);
         }
         return;
       }
@@ -139,22 +138,19 @@ class _CompanyCallLoggingNoticeScreenState
                     _NoticePoint(
                       icon: Icons.security_outlined,
                       title: 'Company-Phone Call Logging',
-                      description:
-                          'While you are signed in with your Trueroot Realty CRM account, this app accesses Android Phone State and Call Log metadata to record and synchronize company-phone calling activity.',
+                      description: 'While you are signed in with your Trueroot Realty CRM account, this app accesses Android Phone State and Call Log metadata to record and synchronize company-phone calling activity.',
                     ),
                     SizedBox(height: 12.h),
                     _NoticePoint(
                       icon: Icons.lock_outline_rounded,
                       title: 'Encrypted & Employee-Partitioned',
-                      description:
-                          'All calling traffic uses HTTPS with your CRM bearer token. Offline call records are strictly isolated by your employee ID and device registration ID.',
+                      description: 'All calling traffic uses HTTPS with your CRM bearer token. Offline call records are strictly isolated by your employee ID and device registration ID.',
                     ),
                     SizedBox(height: 12.h),
                     _NoticePoint(
                       icon: Icons.logout_rounded,
                       title: 'Clean Release on Logout',
-                      description:
-                          'Before signing out, pending call synchronization finishes and this device registration is released so another employee never receives your unsent events.',
+                      description: 'Before signing out, pending call synchronization finishes and this device registration is released so another employee never receives your unsent events.',
                     ),
                     if (errorText != null) ...[
                       SizedBox(height: 16.h),
@@ -326,4 +322,3 @@ class _NoticePoint extends StatelessWidget {
     );
   }
 }
-
