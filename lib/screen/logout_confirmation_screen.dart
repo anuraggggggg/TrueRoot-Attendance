@@ -59,11 +59,11 @@ class _LogoutCard extends StatefulWidget {
 class _LogoutCardState extends State<_LogoutCard> {
   bool _loggingOut = false;
 
-  Future<void> _performLogout({bool force = false}) async {
+  Future<void> _performLogout() async {
     if (_loggingOut) return;
     setState(() => _loggingOut = true);
     final auth = context.read<AuthProvider>();
-    await auth.logout(force: force);
+    await auth.logout();
     if (!mounted) return;
     setState(() => _loggingOut = false);
 
@@ -74,33 +74,11 @@ class _LogoutCardState extends State<_LogoutCard> {
       return;
     }
 
-    final errorMessage =
-        auth.logoutError ??
-        'Unable to flush call sync and release this device before logout.';
-    await showDialog<void>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Calling Handoff Incomplete'),
-        content: Text(errorMessage),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              _performLogout(force: true);
-            },
-            child: const Text(
-              'Logout Anyway',
-              style: TextStyle(color: AppColors.error),
-            ),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              Navigator.of(dialogContext).pop();
-              _performLogout();
-            },
-            child: const Text('Retry'),
-          ),
-        ],
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          auth.logoutError ?? 'Unable to logout. Please try again.',
+        ),
       ),
     );
   }
@@ -150,7 +128,7 @@ class _LogoutCardState extends State<_LogoutCard> {
           ),
           const SizedBox(height: 12),
           const Text(
-            'You will be logged out from TrueRoot Attendance and need to login again to continue.',
+            'You will be logged out and need to login again to continue.',
             textAlign: TextAlign.center,
             style: TextStyle(
               color: AppColors.textSecondary,

@@ -217,7 +217,7 @@ class _LoginCard extends StatelessWidget {
           ),
           SizedBox(height: 12.h),
           Text(
-            'Login with your TrueRoot Realty CRM credentials to mark attendance, apply for leaves, and view payslips.',
+            'Sign in with your email or mobile number and password.',
             style: GoogleFonts.inter(
               fontSize: 15,
               fontWeight: FontWeight.normal,
