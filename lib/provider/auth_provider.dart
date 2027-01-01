@@ -4,23 +4,16 @@ import 'package:trueroot_attendance/data/models/auth_models.dart';
 import 'package:trueroot_attendance/data/repositories/auth_repository.dart';
 import 'package:trueroot_attendance/data/repositories/notification_repository.dart';
 import 'package:trueroot_attendance/provider/api_provider_base.dart';
-import 'package:trueroot_attendance/provider/calling_provider.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
 import 'package:trueroot_attendance/services/push_notification_service.dart';
 
 enum UserRole { owner, telecaller, fieldExecutive, backendExe, hr }
 
-typedef BeforeLogoutHandoffCallback =
-    Future<CallingLogoutHandoffResult> Function(String? employeeId);
-
 class AuthProvider extends ApiProviderBase {
-  AuthProvider({
-    AuthRepository? repository,
-    this.beforeLogoutHandoff,
-  }) : _repository = repository ?? AuthRepository();
+  AuthProvider({AuthRepository? repository})
+    : _repository = repository ?? AuthRepository();
 
   final AuthRepository _repository;
-  BeforeLogoutHandoffCallback? beforeLogoutHandoff;
   UserRole _role = UserRole.telecaller;
   AuthSession? _session;
   String? _loginValidationError;
@@ -39,10 +32,6 @@ class AuthProvider extends ApiProviderBase {
   String? get loginError => _loginValidationError ?? error;
   String? get logoutError => _logoutError ?? error;
   String? get autoLogoutNotice => _autoLogoutNotice;
-
-  void setBeforeLogoutHandoff(BeforeLogoutHandoffCallback? callback) {
-    beforeLogoutHandoff = callback;
-  }
 
   void clearAutoLogoutNotice() {
     if (_autoLogoutNotice == null) return;
@@ -420,18 +409,8 @@ class AuthProvider extends ApiProviderBase {
     notifyListeners();
   }
 
-  Future<ApiResponse<dynamic>?> logout({bool force = false}) async {
+  Future<ApiResponse<dynamic>?> logout() async {
     _logoutError = null;
-    if (isAuthenticated && beforeLogoutHandoff != null) {
-      final handoff = await beforeLogoutHandoff!(currentEmployeeId);
-      if (!handoff.succeeded && !force) {
-        _logoutError =
-            handoff.errorMessage ??
-            'Unable to finish call sync and release this device before logout.';
-        notifyListeners();
-        return null;
-      }
-    }
     await _unregisterPushToken();
     final response = await runApiRequest(_repository.logout);
     _session = null;
