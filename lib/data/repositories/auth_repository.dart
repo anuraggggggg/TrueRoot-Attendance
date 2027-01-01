@@ -158,6 +158,7 @@ class AuthRepository {
   }
 
   Future<String?> getAccessToken() => _tokenStore.getAccessToken();
+  Future<String?> getRefreshToken() => _tokenStore.getRefreshToken();
   Future<Map<String, dynamic>?> getSavedUser() => _tokenStore.getSessionUser();
   Future<void> saveRole(String role) => _tokenStore.saveRole(role);
   Future<String?> getRole() => _tokenStore.getRole();

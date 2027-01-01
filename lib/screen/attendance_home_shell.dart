@@ -11,7 +11,6 @@ import 'package:trueroot_attendance/screen/employee_profile_tab.dart';
 import 'package:trueroot_attendance/screen/leaves_holidays_payslips_screen.dart';
 import 'package:trueroot_attendance/screen/permissions_onboarding_screen.dart';
 import 'package:trueroot_attendance/screen/post_call_workflow_screen.dart';
-import 'package:trueroot_attendance/services/auto_logout_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 import 'package:trueroot_attendance/services/push_notification_service.dart';
 
@@ -38,17 +37,10 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
     super.initState();
     _currentIndex = widget.initialIndex.clamp(0, 3);
     WidgetsBinding.instance.addObserver(this);
-    _initOnboardingAndAutoLogout();
+    _initOnboarding();
   }
 
-  Future<void> _initOnboardingAndAutoLogout() async {
-    AutoLogoutService.instance.startMonitoring(
-      onCutoffTriggered: () {
-        if (!mounted) return;
-        context.read<AuthProvider>().performAutoLogoutAtCutoff();
-      },
-    );
-
+  Future<void> _initOnboarding() async {
     final authProvider = context.read<AuthProvider>();
     final callingProvider = context.read<CallingProvider>();
 
@@ -76,7 +68,6 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       final authProvider = context.read<AuthProvider>();
-      authProvider.checkDailyCutoffAndLogoutIfNeeded();
       final callingProvider = context.read<CallingProvider>();
       final session = authProvider.session;
       if (session != null) {
@@ -96,7 +87,6 @@ class _AttendanceHomeShellState extends State<AttendanceHomeShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    AutoLogoutService.instance.stopMonitoring();
     super.dispose();
   }
 

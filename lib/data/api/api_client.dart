@@ -14,6 +14,8 @@ import 'package:trueroot_attendance/data/local/auth_token_store.dart';
 import 'package:trueroot_attendance/data/models/api_response.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
 
+enum _TokenRefreshResult { refreshed, rejected, transientFailure }
+
 class ApiClient {
   static final ValueNotifier<int> sessionExpiredNotifier = ValueNotifier<int>(
     0,
@@ -30,7 +32,7 @@ class ApiClient {
   final http.Client _httpClient;
   final AuthTokenStore _tokenStore;
   final String _baseUrl;
-  Future<bool>? _inFlightRefresh;
+  Future<_TokenRefreshResult>? _inFlightRefresh;
 
   Future<ApiResponse<dynamic>> get(
     String path, {
@@ -129,8 +131,8 @@ class ApiClient {
       if (response.statusCode == HttpStatus.unauthorized &&
           requiresAuth &&
           path != '/auth/refresh') {
-        final refreshed = await _refreshAccessToken();
-        if (refreshed) {
+        final refreshResult = await _refreshAccessToken();
+        if (refreshResult == _TokenRefreshResult.refreshed) {
           final retryHeaders = await _buildHeaders(headers, true);
           response = await _send(
             method,
@@ -146,9 +148,11 @@ class ApiClient {
             isRetry: true,
           );
         }
-      }
-
-      if (response.statusCode == HttpStatus.unauthorized && requiresAuth) {
+        if (response.statusCode == HttpStatus.unauthorized &&
+            refreshResult != _TokenRefreshResult.transientFailure) {
+          await _expireSession();
+        }
+      } else if (response.statusCode == HttpStatus.unauthorized && requiresAuth) {
         await _expireSession();
       }
       stopwatch.stop();
@@ -248,8 +252,8 @@ class ApiClient {
         requiresAuth: requiresAuth,
       );
       if (response.statusCode == HttpStatus.unauthorized && requiresAuth) {
-        final refreshed = await _refreshAccessToken();
-        if (refreshed) {
+        final refreshResult = await _refreshAccessToken();
+        if (refreshResult == _TokenRefreshResult.refreshed) {
           response = await _sendMultipart(
             uri: uri,
             filePath: filePath,
@@ -266,9 +270,10 @@ class ApiClient {
             isRetry: true,
           );
         }
-      }
-      if (response.statusCode == HttpStatus.unauthorized && requiresAuth) {
-        await _expireSession();
+        if (response.statusCode == HttpStatus.unauthorized &&
+            refreshResult != _TokenRefreshResult.transientFailure) {
+          await _expireSession();
+        }
       }
       stopwatch.stop();
       ApiDebugger.logResponse(
@@ -469,7 +474,7 @@ class ApiClient {
     return requestHeaders;
   }
 
-  Future<bool> _refreshAccessToken() async {
+  Future<_TokenRefreshResult> _refreshAccessToken() async {
     final existing = _inFlightRefresh;
     if (existing != null) {
       return existing;
@@ -486,11 +491,11 @@ class ApiClient {
     }
   }
 
-  Future<bool> _performTokenRefresh() async {
+  Future<_TokenRefreshResult> _performTokenRefresh() async {
     final refreshToken = await _tokenStore.getRefreshToken();
     if (refreshToken == null || refreshToken.isEmpty) {
       await _tokenStore.clear();
-      return false;
+      return _TokenRefreshResult.rejected;
     }
 
     final identity = await DeviceIdentityService.instance.getIdentity();
@@ -516,15 +521,16 @@ class ApiClient {
           )
           .timeout(ApiConstants.requestTimeout);
     } catch (_) {
-      return false;
+      return _TokenRefreshResult.transientFailure;
     }
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       if (response.statusCode == HttpStatus.unauthorized ||
           response.statusCode == HttpStatus.forbidden) {
         await _tokenStore.clear();
+        return _TokenRefreshResult.rejected;
       }
-      return false;
+      return _TokenRefreshResult.transientFailure;
     }
 
     final decoded = _decodeBody(response.body);
@@ -549,13 +555,13 @@ class ApiClient {
 
     if (accessToken == null || accessToken.isEmpty) {
       await _tokenStore.clear();
-      return false;
+      return _TokenRefreshResult.rejected;
     }
     await _tokenStore.saveTokens(
       accessToken: accessToken,
       refreshToken: nextRefreshToken,
     );
-    return true;
+    return _TokenRefreshResult.refreshed;
   }
 
   Future<void> _expireSession() async {

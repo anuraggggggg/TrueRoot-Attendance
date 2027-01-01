@@ -12,7 +12,6 @@ import 'package:trueroot_attendance/provider/notification_provider.dart';
 import 'package:trueroot_attendance/provider/upload_provider.dart';
 import 'package:trueroot_attendance/router/app_router.dart';
 import 'package:trueroot_attendance/services/attendance_location_service.dart';
-import 'package:trueroot_attendance/services/auto_logout_service.dart';
 import 'package:trueroot_attendance/services/permission_onboarding_service.dart';
 import 'package:trueroot_attendance/widget/attendance_punch_card.dart';
 import 'package:trueroot_attendance/widget/punch_selfie_dialog.dart';
@@ -38,17 +37,13 @@ class _AttendanceDashboardTabState extends State<AttendanceDashboardTab> {
   int _unreadNotifications = 0;
   List<Map<String, dynamic>> _upcomingHolidays = const [];
   Timer? _clockTimer;
-  Duration _untilCutoff = Duration.zero;
 
   @override
   void initState() {
     super.initState();
-    _untilCutoff = AutoLogoutService.instance.timeRemainingUntilCutoff();
     _clockTimer = Timer.periodic(const Duration(seconds: 30), (_) {
       if (!mounted) return;
-      setState(() {
-        _untilCutoff = AutoLogoutService.instance.timeRemainingUntilCutoff();
-      });
+      setState(() {});
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
@@ -224,9 +219,9 @@ class _AttendanceDashboardTabState extends State<AttendanceDashboardTab> {
         auth.currentUserName ??
         'Employee';
 
-    final istNow = AutoLogoutService.nowIst();
-    final hoursLeft = _untilCutoff.inHours;
-    final minsLeft = _untilCutoff.inMinutes.remainder(60);
+    final istNow = DateTime.now().toUtc().add(
+      const Duration(hours: 5, minutes: 30),
+    );
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -318,7 +313,7 @@ class _AttendanceDashboardTabState extends State<AttendanceDashboardTab> {
                   SizedBox(width: 8.w),
                   Expanded(
                     child: Text(
-                      'IST ${_formatIst(istNow)} • Auto logout at 7:30 PM IST (${hoursLeft}h ${minsLeft}m left)',
+                      'IST ${_formatIst(istNow)} • Session stays signed in',
                       style: GoogleFonts.inter(
                         fontSize: 12.sp,
                         fontWeight: FontWeight.w600,

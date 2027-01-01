@@ -5,7 +5,6 @@ import 'package:trueroot_attendance/data/repositories/auth_repository.dart';
 import 'package:trueroot_attendance/data/repositories/notification_repository.dart';
 import 'package:trueroot_attendance/provider/api_provider_base.dart';
 import 'package:trueroot_attendance/provider/calling_provider.dart';
-import 'package:trueroot_attendance/services/auto_logout_service.dart';
 import 'package:trueroot_attendance/services/device_identity_service.dart';
 import 'package:trueroot_attendance/services/push_notification_service.dart';
 
@@ -331,26 +330,20 @@ class AuthProvider extends ApiProviderBase {
   Future<void> loadSavedSession() async {
     final results = await Future.wait([
       _repository.getAccessToken(),
+      _repository.getRefreshToken(),
       _repository.getRole(),
       _repository.getSavedUser(),
-      _repository.getLoginTimestampUtc(),
     ]);
     final token = results[0] as String?;
-    final savedRole = results[1] as String?;
-    final savedUser = results[2] as Map<String, dynamic>?;
-    final loginUtc = results[3] as DateTime?;
+    final refreshToken = results[1] as String?;
+    final savedRole = results[2] as String?;
+    final savedUser = results[3] as Map<String, dynamic>?;
 
-    if (token == null || token.isEmpty) {
+    final hasAccessToken = token != null && token.isNotEmpty;
+    final hasRefreshToken = refreshToken != null && refreshToken.isNotEmpty;
+    if (!hasAccessToken && !hasRefreshToken) {
       _session = null;
       notifyListeners();
-      return;
-    }
-
-    if (loginUtc != null &&
-        AutoLogoutService.hasCrossedCutoff(loginUtc: loginUtc)) {
-      _autoLogoutNotice =
-          'Your session expired at 7:30 PM IST. Please sign in again.';
-      await clearSession();
       return;
     }
 
@@ -365,10 +358,9 @@ class AuthProvider extends ApiProviderBase {
             : refreshed.copyWith(user: savedUser);
         _syncRoleFromSession();
         await _repository.saveRole(_role.name);
-        if (loginUtc == null) {
-          await _repository.saveLoginTimestampUtc(DateTime.now().toUtc());
-        }
+        await _repository.saveLoginTimestampUtc(DateTime.now().toUtc());
       } else {
+        _autoLogoutNotice = 'Your session has ended. Please sign in again.';
         await clearSession();
         return;
       }
@@ -376,13 +368,33 @@ class AuthProvider extends ApiProviderBase {
       if (e.statusCode == 401 ||
           e.statusCode == 403 ||
           e.type == ApiExceptionType.unauthorized) {
+        _autoLogoutNotice = e.message.isNotEmpty
+            ? e.message
+            : 'Your session has ended. Please sign in again.';
         await clearSession();
         return;
       }
-      _session = AuthSession(accessToken: token, user: savedUser);
+      if (!hasAccessToken) {
+        _session = null;
+        notifyListeners();
+        return;
+      }
+      _session = AuthSession(
+        accessToken: token,
+        refreshToken: refreshToken,
+        user: savedUser,
+      );
     } catch (_) {
-      await clearSession();
-      return;
+      if (!hasAccessToken) {
+        _session = null;
+        notifyListeners();
+        return;
+      }
+      _session = AuthSession(
+        accessToken: token,
+        refreshToken: refreshToken,
+        user: savedUser,
+      );
     }
 
     final activeToken = _session?.accessToken ?? token;
@@ -406,31 +418,6 @@ class AuthProvider extends ApiProviderBase {
     }
 
     notifyListeners();
-  }
-
-  /// Checks whether the current active session has crossed the 7:30 PM IST
-  /// cutoff and logs out automatically if so.
-  Future<bool> checkDailyCutoffAndLogoutIfNeeded() async {
-    if (!isAuthenticated) return false;
-    final loginUtc = await _repository.getLoginTimestampUtc();
-    if (loginUtc != null &&
-        AutoLogoutService.hasCrossedCutoff(loginUtc: loginUtc)) {
-      await performAutoLogoutAtCutoff();
-      return true;
-    }
-    return false;
-  }
-
-  Future<void> performAutoLogoutAtCutoff() async {
-    if (!isAuthenticated) return;
-    if (beforeLogoutHandoff != null) {
-      try {
-        await beforeLogoutHandoff!(currentEmployeeId);
-      } catch (_) {}
-    }
-    _autoLogoutNotice =
-        'Daily automatic logout triggered at 7:30 PM IST. Please sign in again.';
-    await clearSession();
   }
 
   Future<ApiResponse<dynamic>?> logout({bool force = false}) async {
