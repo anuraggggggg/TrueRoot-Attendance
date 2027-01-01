@@ -733,7 +733,7 @@ class ApiClient {
   String _defaultMessage(int statusCode) {
     switch (statusCode) {
       case 400:
-        return 'Validation failed. Please verify the calling request payload.';
+        return 'Validation failed. Please check your request and try again.';
       case 401:
         return 'Unauthorized. Please log in again.';
       case 403:
